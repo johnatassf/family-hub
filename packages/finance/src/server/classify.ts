@@ -1,5 +1,5 @@
 // Classificação de lançamentos. Portado de app.py: norm(), classify(), installment_of(), RULES.
-import type { Confidence } from '../shared';
+import type { Confidence, PaymentMethod } from '../shared';
 import type { PluggyTransaction } from './pluggy';
 
 /** Regras iniciais de cada família (editáveis depois). A ordem é a prioridade: vence a primeira. */
@@ -59,6 +59,43 @@ export function classify(
   return { category: 'Outros', excluded: 0, confidence: 'Baixa' };
 }
 
+/** operationType da Pluggy (Open Finance) → forma de pagamento. "OUTROS" e desconhecidos caem na descrição. */
+const METHOD_BY_OPERATION: Record<string, PaymentMethod> = {
+  PIX: 'pix',
+  TED: 'transfer',
+  DOC: 'transfer',
+  TEF: 'transfer',
+  TRANSFERENCIA_MESMA_INSTITUICAO: 'transfer',
+  BOLETO: 'bill',
+  CONVENIO_ARRECADACAO: 'bill',
+  CARTAO: 'debit',
+  SAQUE: 'cash',
+  TARIFA_SERVICOS_AVULSOS: 'fees',
+  PACOTE_TARIFA_SERVICOS: 'fees',
+  ENCARGOS_JUROS_CHEQUE_ESPECIAL: 'fees',
+};
+
+/**
+ * Pela descrição (ordem importa: "Transferência enviada pelo Pix" é Pix; débito automático é conta).
+ * A migration 0008 usa as mesmas regras em SQL para os lançamentos que já existiam.
+ */
+const METHOD_BY_TEXT: ReadonlyArray<readonly [RegExp, PaymentMethod]> = [
+  [/PIX/, 'pix'],
+  [/TRANSFER|\bTED\b|\bDOC\b/, 'transfer'],
+  [/DEBITO AUTOM|BOLETO|PAGAMENTO|PAGTO|CONVENIO/, 'bill'],
+  [/DEBITO/, 'debit'],
+  [/SAQUE/, 'cash'],
+  [/TARIFA|ANUIDADE|\bIOF\b|JUROS|ENCARGO/, 'fees'],
+];
+
+export function paymentMethodOf(tx: Pick<PluggyTransaction, 'description' | 'operationType'>, accountType?: string | null): PaymentMethod {
+  if (accountType === 'CREDIT') return 'card';
+  const byOperation = tx.operationType ? METHOD_BY_OPERATION[tx.operationType] : undefined;
+  if (byOperation) return byOperation;
+  const d = norm(tx.description);
+  return METHOD_BY_TEXT.find(([re]) => re.test(d))?.[1] ?? 'other';
+}
+
 export function installmentOf(tx: PluggyTransaction): string {
   const cc = tx.creditCardMetadata ?? {};
   if (cc.installmentNumber && cc.totalInstallments) return `Parcela ${cc.installmentNumber}/${cc.totalInstallments}`;
@@ -89,6 +126,7 @@ export interface TxRow {
   billForecastDate: string | null;
   cardLast4: string | null;
   purchaseDate: string | null;
+  paymentMethod: PaymentMethod;
 }
 
 /**
@@ -130,5 +168,6 @@ export function toRow(
     billForecastDate: cc.billForecastDate ? cc.billForecastDate.slice(0, 10) : null,
     cardLast4: digits ? digits.slice(-4) : null,
     purchaseDate: cc.purchaseDate ? cc.purchaseDate.slice(0, 10) : null,
+    paymentMethod: paymentMethodOf({ description, operationType: tx.operationType }, accountType),
   };
 }

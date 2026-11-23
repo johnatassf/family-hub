@@ -92,6 +92,13 @@ export function storeRoutes() {
   const b = new Hono<StoreEnv>();
   b.use('*', requireBusiness);
 
+  /** Exclui a loja inteira (só a dona, confirmando o nome). */
+  b.delete('/', async (c) => {
+    const { confirmName } = await parseJson(c.req.raw, z.object({ confirmName: text(80) }).strict());
+    await svc.deleteBusiness(c.env.DB, c.var.biz, c.var.ctx.householdId, confirmName);
+    return c.json({ ok: true });
+  });
+
   b.get('/members', async (c) => c.json(await svc.listMembers(c.env.DB, c.var.biz)));
   b.put('/members/:userId', async (c) => {
     const { role } = await parseJson(c.req.raw, z.object({ role: z.enum(['editor', 'viewer']) }).strict());

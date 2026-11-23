@@ -1,7 +1,30 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Button, Card, Empty, Field, Input, Loading, Notice, PageHeader, Pill, Segmented, Select, StatTile, cx, errorMessage, formatDate, parseBRL, tableClass, tdClass, thClass } from '@familia/ui';
-import { BRANDS, formatBRL } from '../../shared';
+import {
+  Button,
+  Card,
+  Empty,
+  Field,
+  Input,
+  Loading,
+  Notice,
+  PageHeader,
+  Pill,
+  Segmented,
+  Select,
+  SortTh,
+  StatTile,
+  cx,
+  errorMessage,
+  formatDate,
+  matchesSearch,
+  parseBRL,
+  tableClass,
+  tdClass,
+  thClass,
+  useSort,
+} from '@familia/ui';
+import { BRANDS, type Payable, formatBRL } from '../../shared';
 import { addDays, todayBR } from '../api';
 import { useBiz } from '../context';
 
@@ -99,7 +122,22 @@ export function Payables() {
   const in30 = addDays(today, 30);
   const rows = all.data ?? [];
   const open = rows.filter((p) => p.status === 'open');
-  const list = filter === 'shared' ? rows.filter((p) => p.shared) : rows.filter((p) => p.status === filter);
+  const [search, setSearch] = useState('');
+  const byTab = filter === 'shared' ? rows.filter((p) => p.shared) : rows.filter((p) => p.status === filter);
+  const { sorted: list, sort, setSort } = useSort<Payable, 'due' | 'supplier' | 'amount' | 'status' | 'notes'>(
+    byTab.filter((p) => matchesSearch(search, p.supplier, p.notes)),
+    {
+      due: (p) => p.dueDate,
+      supplier: (p) => p.supplier,
+      amount: (p) => p.amountCents,
+      // Vencidos primeiro, depois em aberto, depois pagos.
+      status: (p) => (p.status === 'paid' ? 2 : p.dueDate < today ? 0 : 1),
+      notes: (p) => p.notes,
+    },
+    // Em aberto: o que vence primeiro no topo. Pagos: os mais recentes no topo.
+    { key: 'due', dir: filter === 'paid' ? 'desc' : 'asc' },
+  );
+  const th = { sort, onSort: setSort };
 
   return (
     <>
@@ -134,16 +172,22 @@ export function Payables() {
       )}
       <Card
         actions={
-          <Segmented
-            label="Filtro"
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: 'open', label: 'Em aberto' },
-              { value: 'paid', label: 'Pagos' },
-              { value: 'shared', label: 'Compartilhados' },
-            ]}
-          />
+          <>
+            <Input type="search" className="w-full sm:w-56" placeholder="Buscar fornecedor…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar boleto" />
+            <Segmented
+              label="Filtro"
+              value={filter}
+              onChange={(v) => {
+                setFilter(v);
+                setSort({ key: 'due', dir: v === 'paid' ? 'desc' : 'asc' });
+              }}
+              options={[
+                { value: 'open', label: 'Em aberto' },
+                { value: 'paid', label: 'Pagos' },
+                { value: 'shared', label: 'Compartilhados' },
+              ]}
+            />
+          </>
         }
       >
         {all.isLoading ? (
@@ -153,11 +197,21 @@ export function Payables() {
             <table className={tableClass}>
               <thead>
                 <tr>
-                  <th className={thClass}>Vencimento</th>
-                  <th className={thClass}>Fornecedor</th>
-                  <th className={cx(thClass, 'text-right')}>Valor</th>
-                  <th className={thClass}>Situação</th>
-                  <th className={thClass}>Observações</th>
+                  <SortTh k="due" {...th}>
+                    Vencimento
+                  </SortTh>
+                  <SortTh k="supplier" {...th}>
+                    Fornecedor
+                  </SortTh>
+                  <SortTh k="amount" {...th} first="desc" align="right">
+                    Valor
+                  </SortTh>
+                  <SortTh k="status" {...th}>
+                    Situação
+                  </SortTh>
+                  <SortTh k="notes" {...th}>
+                    Observações
+                  </SortTh>
                   <th className={thClass} />
                 </tr>
               </thead>
@@ -217,7 +271,7 @@ export function Payables() {
             </table>
           </div>
         ) : (
-          <Empty>Nada aqui.</Empty>
+          <Empty>{search && byTab.length ? 'Nenhum boleto com essa busca.' : 'Nada aqui.'}</Empty>
         )}
       </Card>
     </>

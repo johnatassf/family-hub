@@ -58,6 +58,8 @@ export function storeApi(bid: string) {
     members: () => apiFetch<{ userId: string; name: string; email: string; role: BizRole }[]>(`${b}/members`),
     setMember: (userId: string, role: 'editor' | 'viewer') => apiFetch(`${b}/members/${enc(userId)}`, { method: 'PUT', body: { role } }),
     removeMember: (userId: string) => apiFetch(`${b}/members/${enc(userId)}`, { method: 'DELETE' }),
+    /** Exclui a loja inteira; o servidor exige o nome exato da loja como confirmação. */
+    deleteBusiness: (confirmName: string) => apiFetch(b, { method: 'DELETE', body: { confirmName } }),
   };
 }
 

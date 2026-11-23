@@ -81,7 +81,7 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
 /** Ajusta-se ao conteúdo por padrão; passe `w-full` quando quiser largura total. */
 export function Select({ children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select {...props} className={cx(inputBase, 'pr-8', props.className)}>
+    <select {...props} className={cx(inputBase, 'max-w-full pr-8', props.className)}>
       {children}
     </select>
   );

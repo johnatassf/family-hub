@@ -103,6 +103,9 @@ O app instalado funciona só com internet; sem conexão aparece a página `/offl
 | `0005_store` | `biz_businesses`, `biz_members`, `biz_products`, `biz_kit_items`, `biz_customers`, `biz_sales`, `biz_sale_items`, `biz_payments`, `biz_stock_moves`, `biz_payables` |
 | `0006_incremental_sync` | Coluna `fin_accounts.tx_synced_at` e índice das transações pendentes |
 | `0007_card_bill_month` | Cartões no mês da fatura (`plan_settings.card_month`, `fin_transactions.reference_month_manual`) e correção dos pagamentos de fatura que contavam como gasto |
+| `0008_payment_method` | Forma de pagamento (`fin_transactions.payment_method`: Pix, transferência, boleto, débito…) |
+| `0009_third_party_category` | Categoria **Terceiros** nas famílias que já existiam |
+| `0010_fixed_expenses` | Gastos fixos pela média: `plan_entries.amount_mode`, `match_text`, `avg_months`, `due_day` |
 
 Toda tabela de dados tem `household_id` (ou `business_id` na loja) e toda consulta passa pela regra de acesso do módulo.
 
@@ -252,6 +255,7 @@ Segredos: `npx wrangler secret list --env production` mostra os nomes; `npx wran
 | **Parcelas** | Compras parceladas em aberto, quanto falta, quando termina e o compromisso de cada mês (12 meses), separando parcelas lançadas pelo banco e **previstas pelo app** (bancos que só lançam a parcela do mês). Mostra quando o orçamento libera. | Pluggy (`creditCardMetadata`: parcela n/N e data da compra) |
 | **Contas e cartões** | Limite usado/disponível, valor em aberto, vencimento, mínimo e histórico de faturas. | Pluggy (`creditData`, `/bills`) |
 | **Planejamento** | Projeção de 12 meses: renda → fixos, parcelas, dia a dia, metas e o que sobra; % da renda comprometida contra um limite saudável (padrão 30%); saldo previsto; simulador **“Cabe no orçamento?”** que sugere outro mês ou número de parcelas. | Rendas e fixos cadastrados (com sugestões detectadas nas contas) + parcelas + média de gastos |
+| **Gastos fixos** | Aluguel, luz, água, internet, escola… Cada conta tem **valor fixo** ou **média das últimas contas** (3, 6 ou 12 meses; para contas que variam, como a luz). Com um **texto de busca** (ex.: `ENEL`), o app acha os pagamentos nas transações: mostra os últimos 6 meses, se a conta do mês **já foi paga** e avisa quando passou do vencimento sem o pagamento aparecer. Topo: fixos do mês, já pago e falta pagar. Sugere contas que voltam todo mês (aceita valor variando; ignora gasto do dia a dia e assinatura cancelada). A média entra na projeção do Planejamento. | Mesmos cadastros de `plan_entries` (o card do Planejamento também lista) + transações das contas visíveis (data do pagamento, sem parcelas e sem pagamento de fatura) |
 | **Metas** | Compras, viagens (com orçamento por item) e reserva: quanto guardar por mês até a data, aportes de quem participa. Entra na projeção. | Cadastradas pela família |
 
 Privacidade: a visão **Família** só usa contas, rendas e metas compartilhadas; a visão **Só eu** usa as da própria pessoa. Os cálculos ficam em `packages/finance/src/planning.ts` (funções puras, testadas isoladamente).
@@ -259,6 +263,10 @@ Privacidade: a visão **Família** só usa contas, rendas e metas compartilhadas
 ## Empresa · Loja de presentes
 
 Controle da loja da Larissa (revenda Natura, O Boticário, Avon, Jequiti, Eudora e kits/cestas montados por ela). **Os dados da empresa são privados**: só a dona e quem ela der acesso (pode editar / só visualiza) veem — nem a família vê por padrão.
+
+**Ambientes:** o topo do menu tem um seletor **Ambiente**: *Pessoal* (finanças da família) e uma entrada por loja a que a pessoa tem acesso, com o papel dela (Dona(o), Pode editar, Só visualiza), mais **+ Criar nova loja** (`/loja/nova`). O menu mostra só o ambiente escolhido + Conta. Qualquer pessoa da família pode criar a própria loja, mesmo já ajudando em outra; a loja ativa fica guardada no aparelho (`packages/store/src/web/active.ts`). Módulos novos entram no seletor implementando `useWorkspaces` no `WebModule`.
+
+**Atenção:** remover alguém da família apaga as lojas dessa pessoa (e tira o acesso dela às outras) — `onMemberRemoved` em `packages/store/src/server/index.ts`. Ainda não há aviso antes da remoção.
 
 | Tela | O que faz |
 |---|---|

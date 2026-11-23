@@ -1,6 +1,6 @@
 import { fail, nowIso } from '@familia/core';
 import { DEFAULT_CATEGORIES, type SyncResult } from '../shared';
-import { applyReferenceMonths, getCardMonth, reconcileBillPayments } from './adjust';
+import { applyReferenceMonths, excludeOwnNameTransfers, getCardMonth, reconcileBillPayments, reconcileOwnTransfers } from './adjust';
 import { DEFAULT_RULES, type TxRow, toRow } from './classify';
 import { PluggyError, type PluggyClient, type PluggyTransaction } from './pluggy';
 
@@ -69,16 +69,18 @@ ON CONFLICT(id) DO UPDATE SET type = excluded.type, subtype = excluded.subtype, 
 // (edições manuais), igual ao app Python.
 const UPSERT_TRANSACTIONS = `
 INSERT INTO fin_transactions (id, account_id, household_id, description, amount_cents, date, reference_month, account_type,
-       category, installment, excluded, confidence, status, bill_id, bill_forecast_date, card_last4, purchase_date, created_at, updated_at)
+       category, installment, excluded, confidence, status, bill_id, bill_forecast_date, card_last4, purchase_date, payment_method,
+       created_at, updated_at)
 SELECT json_extract(value, '$.id'), ?2, ?3, json_extract(value, '$.description'), json_extract(value, '$.amountCents'),
        json_extract(value, '$.date'), json_extract(value, '$.referenceMonth'), ?4, json_extract(value, '$.category'),
        json_extract(value, '$.installment'), json_extract(value, '$.excluded'), json_extract(value, '$.confidence'),
        json_extract(value, '$.status'), json_extract(value, '$.billId'), json_extract(value, '$.billForecastDate'),
-       json_extract(value, '$.cardLast4'), json_extract(value, '$.purchaseDate'), ?5, ?5
+       json_extract(value, '$.cardLast4'), json_extract(value, '$.purchaseDate'), json_extract(value, '$.paymentMethod'), ?5, ?5
   FROM json_each(?1) WHERE true
 ON CONFLICT(id) DO UPDATE SET description = excluded.description, amount_cents = excluded.amount_cents, date = excluded.date,
        status = excluded.status, bill_id = excluded.bill_id, bill_forecast_date = excluded.bill_forecast_date,
-       card_last4 = excluded.card_last4, purchase_date = excluded.purchase_date, updated_at = excluded.updated_at
+       card_last4 = excluded.card_last4, purchase_date = excluded.purchase_date, payment_method = excluded.payment_method,
+       updated_at = excluded.updated_at
  WHERE fin_transactions.account_id = excluded.account_id`;
 
 const UPSERT_BILLS = `
@@ -229,12 +231,14 @@ export async function syncItem(
       await db.prepare(`UPDATE fin_accounts SET tx_synced_at = ? WHERE id = ? AND item_id = ?`).bind(started, account.id, item.id).run();
     }
 
-    // Cartões no mês da fatura (ou da compra, conforme a família) e pagamento de fatura feito pela conta
-    // corrente com texto genérico. Em SQL no D1, sem custo de CPU no Worker.
+    // Cartões no mês da fatura (ou da compra, conforme a família), pagamento de fatura feito pela conta corrente
+    // com texto genérico e transferência entre contas da família. Quase tudo em SQL no D1 (pouca CPU no Worker).
     if (accounts.length) {
       await applyReferenceMonths(db, item.household_id, await getCardMonth(db, item.household_id), accounts.map((a) => a.id));
     }
     await reconcileBillPayments(db, item.household_id);
+    await reconcileOwnTransfers(db, item.household_id);
+    await excludeOwnNameTransfers(db, item.household_id);
 
     const finished = nowIso();
     await db.batch([

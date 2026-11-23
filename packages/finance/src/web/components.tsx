@@ -1,17 +1,32 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type ReactNode, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Empty, Select, Segmented, cellInputClass, cx, errorMessage, formatDate, formatMonth, tableClass, tdClass, thClass } from '@familia/ui';
-import { type FinTransaction, type Scope, formatBRL } from '../shared';
+import { isManager } from '@familia/shared';
+import {
+  Empty,
+  Select,
+  Segmented,
+  type SortDir,
+  type SortState,
+  SortTh,
+  cellInputClass,
+  cx,
+  errorMessage,
+  formatDate,
+  formatMonth,
+  tableClass,
+  tdClass,
+  thClass,
+  useSession,
+} from '@familia/ui';
+import { type FinTransaction, type Scope, type TxSortKey, formatBRL } from '../shared';
 import { type TxPatch, financeApi } from './api';
+import { NewCategoryInline, SimilarPanel } from './similar';
+
+const NEW_CATEGORY = '__nova__';
 
 /** Cor única das marcas dos gráficos (validada contra a superfície #141f2b: banda de luminosidade, croma e contraste). */
 export const CHART_COLOR = '#36a877';
-const GRID = '#263747';
-const AXIS = '#344253';
-const MUTED = '#8d9aab';
-
-const compactBRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact', maximumFractionDigits: 1 });
 
 // ---------- Filtro de escopo (na URL, para sobreviver à navegação) ----------
 
@@ -19,20 +34,27 @@ export function useScope() {
   const [params, setParams] = useSearchParams();
   const scope = (params.get('escopo') as Scope | null) ?? 'all';
   const member = params.get('pessoa') ?? '';
-  const set = (key: string, value: string) =>
+  /**
+   * Muda vários parâmetros numa navegação só. Duas chamadas seguidas de setParams no mesmo clique NÃO
+   * se somam (cada uma parte do endereço antigo e a última vence), então quem muda mais de um usa esta.
+   */
+  const setMany = (values: Record<string, string>) =>
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
-        if (value && value !== 'all') next.set(key, value);
-        else next.delete(key);
+        for (const [key, value] of Object.entries(values)) {
+          if (value && value !== 'all') next.set(key, value);
+          else next.delete(key);
+        }
         return next;
       },
       { replace: true },
     );
+  const set = (key: string, value: string) => setMany({ [key]: value });
   const query = new URLSearchParams();
   if (scope !== 'all') query.set('scope', scope);
   if (member) query.set('member', member);
-  return { scope, member, query, setScope: (v: Scope) => set('escopo', v), setMember: (v: string) => set('pessoa', v), params, set };
+  return { scope, member, query, setScope: (v: Scope) => set('escopo', v), setMember: (v: string) => set('pessoa', v), params, set, setMany };
 }
 
 export function useMembers() {
@@ -66,59 +88,6 @@ export function ScopeBar() {
   );
 }
 
-// ---------- Gráfico mensal (série única: sem legenda; tooltip + tabela acessível) ----------
-
-export function MonthlyChart({ months, selected }: { months: { month: string; expensesCents: number }[]; selected?: string }) {
-  if (!months.length) return <Empty>Sincronize uma conexão para ver os gastos por mês.</Empty>;
-  const data = months.map((m) => ({ month: m.month, label: formatMonth(m.month), value: m.expensesCents / 100 }));
-  return (
-    <div>
-      <div className="h-64" role="img" aria-label="Despesas por mês, em reais">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={data} margin={{ top: 8, right: 4, left: 4, bottom: 0 }} barCategoryGap="28%">
-            <CartesianGrid vertical={false} stroke={GRID} strokeWidth={1} />
-            <XAxis dataKey="label" tickLine={false} axisLine={{ stroke: AXIS }} tick={{ fill: MUTED, fontSize: 11 }} interval="preserveStartEnd" />
-            <YAxis tickFormatter={(v: number) => compactBRL.format(v)} tickLine={false} axisLine={false} tick={{ fill: MUTED, fontSize: 11 }} width={64} />
-            <Tooltip
-              cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-              content={({ active, payload }) => {
-                const p = active ? payload?.[0]?.payload : null;
-                if (!p) return null;
-                return (
-                  <div className="rounded-lg border border-line-strong bg-page px-3 py-2 text-xs shadow-lg">
-                    <div className="text-muted">{p.label}</div>
-                    <div className="mt-0.5 font-semibold text-ink tabular-nums">{formatBRL(Math.round(p.value * 100))}</div>
-                  </div>
-                );
-              }}
-            />
-            <Bar dataKey="value" fill={CHART_COLOR} radius={[4, 4, 0, 0]} maxBarSize={24} isAnimationActive={false} />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-      <details className="mt-3 text-xs text-muted">
-        <summary className="cursor-pointer select-none hover:text-ink-2">Ver como tabela</summary>
-        <table className={cx(tableClass, 'mt-2')}>
-          <thead>
-            <tr>
-              <th className={thClass}>Mês</th>
-              <th className={cx(thClass, 'text-right')}>Despesas</th>
-            </tr>
-          </thead>
-          <tbody>
-            {months.map((m) => (
-              <tr key={m.month} className={m.month === selected ? 'text-ink' : undefined}>
-                <td className={tdClass}>{formatMonth(m.month)}</td>
-                <td className={cx(tdClass, 'text-right tabular-nums')}>{formatBRL(m.expensesCents)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </details>
-    </div>
-  );
-}
-
 /** Lista de barras horizontais (série única): rótulo, barra e valor na ponta. */
 export function BarList({ rows, empty }: { rows: { key: string; label: string; cents: number }[]; empty: string }) {
   if (!rows.length) return <Empty>{empty}</Empty>;
@@ -142,30 +111,73 @@ export function BarList({ rows, empty }: { rows: { key: string; label: string; c
 
 // ---------- Tabela de transações (edição só nas contas da própria pessoa) ----------
 
-export function TxTable({ rows, categories, compact }: { rows: FinTransaction[]; categories?: string[]; compact?: boolean }) {
+/**
+ * Lista de transações. Com `sort`/`onSort`, os cabeçalhos ordenam (a ordem é aplicada por quem busca os
+ * dados, porque a lista é paginada no servidor). Ao trocar a categoria, sugere os lançamentos parecidos.
+ */
+export function TxTable({
+  rows,
+  categories,
+  compact,
+  sort,
+  onSort,
+}: {
+  rows: FinTransaction[];
+  categories?: string[];
+  compact?: boolean;
+  sort?: SortState<TxSortKey>;
+  onSort?: (next: SortState<TxSortKey>) => void;
+}) {
   const qc = useQueryClient();
   const members = useMembers();
+  const { household } = useSession();
+  const canCreateCategory = isManager(household.role);
+  const [creatingFor, setCreatingFor] = useState<string | null>(null);
+  const [similarFor, setSimilarFor] = useState<{ id: string; category: string } | null>(null);
   const edit = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: TxPatch }) => financeApi.editTransaction(id, patch),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['finance'] }),
   });
+  const changeCategory = (id: string, category: string) =>
+    edit.mutate({ id, patch: { category } }, { onSuccess: () => setSimilarFor({ id, category }) });
 
-  if (!rows.length) return <Empty>Nenhuma transação encontrada.</Empty>;
+  const head = (k: TxSortKey, label: ReactNode, first: SortDir = 'asc', align?: 'right') =>
+    sort && onSort ? (
+      <SortTh k={k} sort={sort} onSort={onSort} first={first} align={align}>
+        {label}
+      </SortTh>
+    ) : (
+      <th className={cx(thClass, align === 'right' && 'text-right')}>{label}</th>
+    );
+
+  // O painel fica fora da tabela: na revisão, o lançamento editado some da lista e o painel continua.
+  const panel = similarFor && (
+    <SimilarPanel key={`${similarFor.id}:${similarFor.category}`} txId={similarFor.id} category={similarFor.category} onClose={() => setSimilarFor(null)} />
+  );
+  if (!rows.length) {
+    return (
+      <>
+        {panel}
+        <Empty>Nenhuma transação encontrada.</Empty>
+      </>
+    );
+  }
   return (
     <div>
       {edit.isError && <p className="mb-3 text-sm text-danger">{errorMessage(edit.error)}</p>}
+      {panel}
       <div className="-mx-2 overflow-x-auto px-2">
         <table className={tableClass}>
           <thead>
             <tr>
-              <th className={thClass}>Data</th>
-              <th className={thClass}>Descrição</th>
-              {!compact && <th className={thClass}>Conta</th>}
-              <th className={thClass}>Quem gastou</th>
-              {!compact && <th className={thClass}>Categoria</th>}
-              {!compact && <th className={thClass}>Mês ref.</th>}
+              {head('date', 'Data', 'desc')}
+              {head('description', 'Descrição')}
+              {!compact && head('account', 'Conta')}
+              {head('spender', 'Quem gastou')}
+              {!compact && head('category', 'Categoria')}
+              {!compact && head('month', 'Mês ref.', 'desc')}
               {!compact && <th className={thClass}>Parcela</th>}
-              <th className={cx(thClass, 'text-right')}>Valor</th>
+              {head('amount', 'Valor', 'desc', 'right')}
               {!compact && <th className={thClass}>Ignorar</th>}
             </tr>
           </thead>
@@ -209,11 +221,25 @@ export function TxTable({ rows, categories, compact }: { rows: FinTransaction[];
                   {!compact && (
                     <td className={tdClass}>
                       <div className="flex items-center gap-1.5">
-                        {can && categories ? (
-                          <select aria-label="Categoria" className={cellInputClass} value={r.category} onChange={(e) => patch({ category: e.target.value })}>
+                        {can && categories && creatingFor === r.id ? (
+                          <NewCategoryInline
+                            onCancel={() => setCreatingFor(null)}
+                            onCreated={(name) => {
+                              setCreatingFor(null);
+                              if (name !== r.category) changeCategory(r.id, name);
+                            }}
+                          />
+                        ) : can && categories ? (
+                          <select
+                            aria-label="Categoria"
+                            className={cellInputClass}
+                            value={r.category}
+                            onChange={(e) => (e.target.value === NEW_CATEGORY ? setCreatingFor(r.id) : changeCategory(r.id, e.target.value))}
+                          >
                             {[...new Set([...categories, r.category])].map((c) => (
                               <option key={c}>{c}</option>
                             ))}
+                            {canCreateCategory && <option value={NEW_CATEGORY}>+ Nova categoria…</option>}
                           </select>
                         ) : (
                           <span className="text-ink-2">{r.category}</span>

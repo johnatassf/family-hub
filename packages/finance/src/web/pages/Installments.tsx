@@ -1,6 +1,25 @@
 import { useQuery } from '@tanstack/react-query';
-import { Card, Empty, Loading, Notice, PageHeader, Pill, StatTile, cx, errorMessage, formatMonth, tableClass, tdClass, thClass } from '@familia/ui';
-import { formatBRL } from '../../shared';
+import { useState } from 'react';
+import {
+  Card,
+  Empty,
+  Input,
+  Loading,
+  Notice,
+  PageHeader,
+  Pill,
+  Select,
+  SortTh,
+  StatTile,
+  cx,
+  errorMessage,
+  formatMonth,
+  matchesSearch,
+  tableClass,
+  tdClass,
+  useSort,
+} from '@familia/ui';
+import { type InstallmentsResponse, formatBRL } from '../../shared';
 import { financeApi } from '../api';
 import { Progress, SERIES, StackedMonthsChart } from '../charts';
 import { ScopeBar, useScope } from '../components';
@@ -70,67 +89,118 @@ export function Installments() {
             </Card>
           </div>
 
-          <Card title="Compras parceladas em aberto">
-            {d.purchases.length ? (
-              <div className="-mx-2 overflow-x-auto px-2">
-                <table className={tableClass}>
-                  <thead>
-                    <tr>
-                      <th className={thClass}>Compra</th>
-                      <th className={thClass}>Cartão</th>
-                      <th className={thClass}>Quem gastou</th>
-                      <th className={cx(thClass, 'text-right')}>Parcela</th>
-                      <th className={cx(thClass, 'w-48')}>Andamento</th>
-                      <th className={thClass}>Termina</th>
-                      <th className={cx(thClass, 'text-right')}>Falta pagar</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.purchases.map((p) => {
-                      const done = p.totalInstallments - p.remainingCount;
-                      return (
-                        <tr key={p.key}>
-                          <td className={cx(tdClass, 'max-w-[260px] truncate text-ink')} title={p.description}>
-                            {p.description}
-                          </td>
-                          <td className={cx(tdClass, 'text-ink-2')}>
-                            {p.accountLabel}
-                            {p.cardLast4 && <span className="ml-1 text-muted">•{p.cardLast4}</span>}
-                          </td>
-                          <td className={cx(tdClass, 'text-ink-2')}>{p.spenderName}</td>
-                          <td className={cx(tdClass, 'text-right tabular-nums')}>{formatBRL(p.installmentCents)}</td>
-                          <td className={tdClass}>
-                            <div className="flex items-center gap-2">
-                              <Progress value={done} max={p.totalInstallments} label={`${done} de ${p.totalInstallments} parcelas`} />
-                              <span className="text-xs whitespace-nowrap text-muted tabular-nums">
-                                {done}/{p.totalInstallments}
-                              </span>
-                            </div>
-                          </td>
-                          <td className={tdClass}>
-                            <span className="text-ink-2">{formatMonth(p.endMonth)}</span>
-                            {p.projectedCount > 0 && (
-                              <span className="ml-2">
-                                <Pill tone="warn">{p.projectedCount} previstas</Pill>
-                              </span>
-                            )}
-                          </td>
-                          <td className={cx(tdClass, 'text-right font-medium text-ink tabular-nums')}>{formatBRL(p.remainingCents)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <Empty>Nenhuma compra parcelada em aberto nas contas que você vê.</Empty>
-            )}
-            <p className="mt-4 text-xs text-muted">
-              “Previstas” são parcelas que o banco ainda não lançou; o app as calcula a partir do “parcela n de N” e troca pela real quando ela chega.
-            </p>
-          </Card>
+          <PurchasesCard purchases={d.purchases} />
         </>
       )}
     </>
+  );
+}
+
+type Purchase = InstallmentsResponse['purchases'][number];
+type PurchaseSort = 'description' | 'account' | 'spender' | 'category' | 'installment' | 'progress' | 'end' | 'remaining';
+
+/** Compras parceladas em aberto, com busca, filtro por categoria e ordenação por coluna. */
+function PurchasesCard({ purchases }: { purchases: Purchase[] }) {
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('');
+  const categories = [...new Set(purchases.map((p) => p.category).filter((c): c is string => Boolean(c)))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const visible = purchases.filter((p) => (!category || p.category === category) && matchesSearch(search, p.description, p.accountLabel, p.spenderName));
+  const { sorted, sort, setSort } = useSort<Purchase, PurchaseSort>(
+    visible,
+    {
+      description: (p) => p.description,
+      account: (p) => p.accountLabel,
+      spender: (p) => p.spenderName,
+      category: (p) => p.category,
+      installment: (p) => p.installmentCents,
+      progress: (p) => (p.totalInstallments - p.remainingCount) / p.totalInstallments,
+      end: (p) => p.endMonth,
+      remaining: (p) => p.remainingCents,
+    },
+    { key: 'end', dir: 'desc' },
+  );
+  const th = { sort, onSort: setSort };
+  const remaining = visible.reduce((a, p) => a + p.remainingCents, 0);
+
+  return (
+    <Card
+      title="Compras parceladas em aberto"
+      actions={
+        <>
+          <Input type="search" className="w-full sm:w-56" placeholder="Buscar compra…" aria-label="Buscar compra" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <Select aria-label="Categoria" value={category} onChange={(e) => setCategory(e.target.value)}>
+            <option value="">Todas as categorias</option>
+            {categories.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </Select>
+        </>
+      }
+    >
+      {(search || category) && visible.length > 0 && (
+        <p className="mb-3 text-xs text-muted">
+          {visible.length} {visible.length === 1 ? 'compra' : 'compras'} · falta pagar <span className="font-medium text-ink-2 tabular-nums">{formatBRL(remaining)}</span>
+        </p>
+      )}
+      {sorted.length ? (
+        <div className="-mx-2 overflow-x-auto px-2">
+          <table className={tableClass}>
+            <thead>
+              <tr>
+                <SortTh k="description" {...th}>Compra</SortTh>
+                <SortTh k="account" {...th}>Cartão</SortTh>
+                <SortTh k="spender" {...th}>Quem gastou</SortTh>
+                <SortTh k="category" {...th}>Categoria</SortTh>
+                <SortTh k="installment" {...th} first="desc" align="right">Parcela</SortTh>
+                <SortTh k="progress" {...th} first="desc" className="w-48">Andamento</SortTh>
+                <SortTh k="end" {...th} first="desc">Termina</SortTh>
+                <SortTh k="remaining" {...th} first="desc" align="right">Falta pagar</SortTh>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((p) => {
+                const done = p.totalInstallments - p.remainingCount;
+                return (
+                  <tr key={p.key}>
+                    <td className={cx(tdClass, 'max-w-[260px] truncate text-ink')} title={p.description}>
+                      {p.description}
+                    </td>
+                    <td className={cx(tdClass, 'text-ink-2')}>
+                      {p.accountLabel}
+                      {p.cardLast4 && <span className="ml-1 text-muted">•{p.cardLast4}</span>}
+                    </td>
+                    <td className={cx(tdClass, 'text-ink-2')}>{p.spenderName}</td>
+                    <td className={cx(tdClass, 'text-ink-2')}>{p.category ?? '—'}</td>
+                    <td className={cx(tdClass, 'text-right tabular-nums')}>{formatBRL(p.installmentCents)}</td>
+                    <td className={tdClass}>
+                      <div className="flex items-center gap-2">
+                        <Progress value={done} max={p.totalInstallments} label={`${done} de ${p.totalInstallments} parcelas`} />
+                        <span className="text-xs whitespace-nowrap text-muted tabular-nums">
+                          {done}/{p.totalInstallments}
+                        </span>
+                      </div>
+                    </td>
+                    <td className={tdClass}>
+                      <span className="text-ink-2">{formatMonth(p.endMonth)}</span>
+                      {p.projectedCount > 0 && (
+                        <span className="ml-2">
+                          <Pill tone="warn">{p.projectedCount} previstas</Pill>
+                        </span>
+                      )}
+                    </td>
+                    <td className={cx(tdClass, 'text-right font-medium text-ink tabular-nums')}>{formatBRL(p.remainingCents)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <Empty>{purchases.length ? 'Nenhuma compra com esse filtro.' : 'Nenhuma compra parcelada em aberto nas contas que você vê.'}</Empty>
+      )}
+      <p className="mt-4 text-xs text-muted">
+        “Previstas” são parcelas que o banco ainda não lançou; o app as calcula a partir do “parcela n de N” e troca pela real quando ela chega.
+      </p>
+    </Card>
   );
 }

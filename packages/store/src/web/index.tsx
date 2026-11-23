@@ -1,5 +1,6 @@
 import type { WebModule } from '@familia/ui';
-import { StoreGate } from './context';
+import { useStoreWorkspaces } from './active';
+import { NewBusiness, StoreGate } from './context';
 
 /** Empresa · Loja de presentes. Páginas sob demanda; o portão carrega a empresa ativa. */
 export const storeWebModule: WebModule = {
@@ -16,7 +17,12 @@ export const storeWebModule: WebModule = {
     { to: 'boletos', label: 'Boletos', icon: '⇡' },
     { to: 'acesso', label: 'Acesso', icon: '⚿' },
   ],
+  // Cada loja da pessoa é um ambiente no seletor do menu (Pessoal | Loja A | Loja B | + nova).
+  useWorkspaces: useStoreWorkspaces,
+  workspaceGroup: 'Empresas',
+  newWorkspace: { label: '+ Criar nova loja', to: 'nova' },
   routes: [
+    { path: 'nova', element: <NewBusiness /> },
     {
       element: <StoreGate />,
       children: [

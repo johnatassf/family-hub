@@ -1,8 +1,32 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, Fragment, useState } from 'react';
-import { Button, Card, Empty, Field, Input, Loading, Notice, PageHeader, Pill, Segmented, Select, centsToInput, cx, errorMessage, parseBRL, tableClass, tdClass, thClass } from '@familia/ui';
+import {
+  Button,
+  Card,
+  Empty,
+  Field,
+  Input,
+  Loading,
+  Notice,
+  PageHeader,
+  Pill,
+  Segmented,
+  Select,
+  SortTh,
+  centsToInput,
+  cx,
+  errorMessage,
+  matchesSearch,
+  parseBRL,
+  tableClass,
+  tdClass,
+  thClass,
+  useSort,
+} from '@familia/ui';
 import { BRANDS, CATEGORIES, KIND_LABEL, type Product, type ProductKind, formatBRL, marginPct, suggestedPrice } from '../../shared';
 import { useBiz } from '../context';
+
+type ProductSort = 'name' | 'brand' | 'category' | 'cost' | 'price' | 'margin' | 'stock' | 'sold';
 
 const money = (s: string) => (s.trim() === '' ? null : parseBRL(s));
 const intOrNull = (s: string) => (s.trim() === '' ? null : Number.parseInt(s, 10));
@@ -229,8 +253,26 @@ export function Products() {
   const [editing, setEditing] = useState<string | null>(null);
   const [stocking, setStocking] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('');
   const all = products.data ?? [];
-  const list = all.filter((p) => p.kind === tab && (!search || p.name.toLowerCase().includes(search.toLowerCase())));
+  const ofTab = all.filter((p) => p.kind === tab);
+  const categories = [...new Set(ofTab.map((p) => p.category).filter((c): c is string => Boolean(c)))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const filtered = ofTab.filter((p) => (!category || p.category === category) && matchesSearch(search, p.name, p.brand, p.category, p.sku));
+  const { sorted: list, sort, setSort } = useSort<Product, ProductSort>(
+    filtered,
+    {
+      name: (p) => p.name,
+      brand: (p) => p.brand,
+      category: (p) => p.category,
+      cost: (p) => p.costCents,
+      price: (p) => p.priceCents,
+      margin: (p) => marginPct(p.costCents, p.priceCents),
+      stock: (p) => p.stockQty,
+      sold: (p) => p.soldLast30 ?? 0,
+    },
+    { key: 'name', dir: 'asc' },
+  );
+  const th = { sort, onSort: setSort };
   const noCost = all.filter((p) => p.kind === 'product' && p.costCents === null).length;
 
   return (
@@ -254,14 +296,22 @@ export function Products() {
         <Segmented<ProductKind>
           label="Tipo"
           value={tab}
-          onChange={(v) => (setTab(v), setCreating(false))}
+          onChange={(v) => (setTab(v), setCreating(false), setCategory(''))}
           options={[
             { value: 'product', label: `Produtos (${all.filter((p) => p.kind === 'product').length})` },
             { value: 'kit', label: `Kits e cestas (${all.filter((p) => p.kind === 'kit').length})` },
             { value: 'supply', label: `Insumos (${all.filter((p) => p.kind === 'supply').length})` },
           ]}
         />
-        <Input className="w-64" placeholder="Buscar…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar" />
+        <Input type="search" className="w-full sm:w-64" placeholder="Buscar nome, marca…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar" />
+        {categories.length > 0 && (
+          <Select aria-label="Categoria" value={category} onChange={(e) => setCategory(e.target.value)}>
+            <option value="">Todas as categorias</option>
+            {categories.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </Select>
+        )}
       </div>
       {creating && (
         <div className="mb-5">
@@ -289,13 +339,38 @@ export function Products() {
               <table className={tableClass}>
                 <thead>
                   <tr>
-                    <th className={thClass}>Nome</th>
-                    {tab === 'product' && <th className={thClass}>Marca</th>}
-                    <th className={cx(thClass, 'text-right')}>Custo</th>
-                    {tab === 'product' && <th className={cx(thClass, 'text-right')}>Preço</th>}
-                    {tab === 'product' && <th className={cx(thClass, 'text-right')}>Margem</th>}
-                    <th className={cx(thClass, 'text-right')}>Estoque</th>
-                    {tab === 'product' && <th className={cx(thClass, 'text-right')}>Vendidos 30d</th>}
+                    <SortTh k="name" {...th}>
+                      Nome
+                    </SortTh>
+                    {tab === 'product' && (
+                      <SortTh k="brand" {...th}>
+                        Marca
+                      </SortTh>
+                    )}
+                    <SortTh k="category" {...th}>
+                      Categoria
+                    </SortTh>
+                    <SortTh k="cost" {...th} first="desc" align="right">
+                      Custo
+                    </SortTh>
+                    {tab === 'product' && (
+                      <SortTh k="price" {...th} first="desc" align="right">
+                        Preço
+                      </SortTh>
+                    )}
+                    {tab === 'product' && (
+                      <SortTh k="margin" {...th} first="desc" align="right">
+                        Margem
+                      </SortTh>
+                    )}
+                    <SortTh k="stock" {...th} align="right">
+                      Estoque
+                    </SortTh>
+                    {tab === 'product' && (
+                      <SortTh k="sold" {...th} first="desc" align="right">
+                        Vendidos 30d
+                      </SortTh>
+                    )}
                     <th className={thClass} />
                   </tr>
                 </thead>
@@ -310,6 +385,7 @@ export function Products() {
                             {p.name}
                           </td>
                           {tab === 'product' && <td className={cx(tdClass, 'text-ink-2')}>{p.brand ?? '—'}</td>}
+                          <td className={cx(tdClass, 'text-ink-2')}>{p.category ?? '—'}</td>
                           <td className={cx(tdClass, 'text-right tabular-nums')}>{p.costCents !== null ? formatBRL(p.costCents) : <span className="text-warn">—</span>}</td>
                           {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums')}>{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</td>}
                           {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums', m !== null && m < 20 ? 'text-warn' : 'text-ink-2')}>{m !== null ? `${m.toLocaleString('pt-BR')}%` : '—'}</td>}
@@ -330,7 +406,7 @@ export function Products() {
                         </tr>
                         {(editing === p.id || stocking === p.id) && (
                           <tr>
-                            <td colSpan={8} className="px-3 pb-3">
+                            <td colSpan={9} className="px-3 pb-3">
                               {editing === p.id ? <ProductForm kind={p.kind} product={p} onDone={() => setEditing(null)} /> : <StockForm product={p} onDone={() => setStocking(null)} />}
                             </td>
                           </tr>
@@ -342,7 +418,7 @@ export function Products() {
               </table>
             </div>
           ) : (
-            <Empty>Nada cadastrado aqui ainda.</Empty>
+            <Empty>{ofTab.length ? 'Nenhum item com esse filtro.' : 'Nada cadastrado aqui ainda.'}</Empty>
           )}
         </Card>
       )}

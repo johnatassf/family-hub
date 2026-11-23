@@ -6,10 +6,12 @@ import { syncDueItems } from './sync';
 
 export type { FinanceEnv } from './env';
 export { createPluggyClient, PluggyError, type PluggyClient } from './pluggy';
-export { classify, installmentOf, norm, signedCents, toRow, DEFAULT_RULES } from './classify';
+export { classify, installmentOf, norm, paymentMethodOf, signedCents, toRow, DEFAULT_RULES } from './classify';
 export { syncItem, syncDueItems, ensureFinanceDefaults } from './sync';
-export { applyReferenceMonths, getCardMonth, reconcileBillPayments } from './adjust';
-export { visibleAccounts, visibleAccountIds, txWhere } from './access';
+export { applyReferenceMonths, excludeOwnNameTransfers, getCardMonth, reconcileBillPayments, reconcileOwnTransfers } from './adjust';
+export { cardBills } from './bills-service';
+export { visibleAccounts, visibleAccountIds, txWhere, searchWords } from './access';
+export { descriptionPattern, similarityTokens, similarity } from './similar';
 export * as financeService from './service';
 export * as planningService from './planning-service';
 export * as goalsService from './goals-service';

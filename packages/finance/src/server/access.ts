@@ -30,8 +30,39 @@ export interface TxFilters {
   member?: string;
   accountId?: string;
   month?: string;
+  /** Só lançamentos com data até este dia (AAAA-MM-DD): tira as parcelas futuras de "últimas transações". */
+  until?: string;
   category?: string;
   review?: boolean;
+  /** Busca na descrição (LIKE): cada palavra precisa aparecer, sem diferenciar maiúsculas nem acentos. */
+  search?: string;
+}
+
+// lower() do SQLite só conhece ASCII: os acentos (minúsculos e maiúsculos) viram a letra sem acento aqui.
+const ACCENTS: [string, string][] = [
+  ['áàâãäÁÀÂÃÄ', 'a'],
+  ['éèêëÉÈÊË', 'e'],
+  ['íìîïÍÌÎÏ', 'i'],
+  ['óòôõöÓÒÔÕÖ', 'o'],
+  ['úùûüÚÙÛÜ', 'u'],
+  ['çÇ', 'c'],
+  ['ñÑ', 'n'],
+];
+const ACCENT_PAIRS = ACCENTS.flatMap(([from, to]) => [...from].map((ch) => [ch, to] as const));
+
+/** Expressão SQL com o texto da coluna em minúsculas e sem acento (para comparar com foldTerm). */
+export const foldSql = (column: string) => ACCENT_PAIRS.reduce((sql, [ch, to]) => `replace(${sql}, '${ch}', '${to}')`, `lower(${column})`);
+
+/** Termo digitado → palavras em minúsculas, sem acento, prontas para o LIKE (com % e _ escapados). */
+export function searchWords(term: string | undefined): string[] {
+  return (term ?? '')
+    .normalize('NFD')
+    .replace(/\p{Mn}/gu, '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 6)
+    .map((w) => `%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
 }
 
 /** Monta o WHERE de transações: visibilidade SEMPRE primeiro, filtros opcionais depois. */
@@ -57,10 +88,22 @@ export function txWhere(ctx: Pick<RequestCtx, 'userId' | 'householdId'>, f: TxFi
     clauses.push('t.reference_month = ?');
     params.push(f.month);
   }
+  if (f.until) {
+    clauses.push('t.date <= ?');
+    params.push(f.until);
+  }
   if (f.category) {
     clauses.push('t.category = ?');
     params.push(f.category);
   }
   if (f.review) clauses.push(`(t.confidence = 'Baixa' OR t.category = 'Outros')`);
+  const words = searchWords(f.search);
+  if (words.length) {
+    const folded = foldSql('t.description');
+    for (const w of words) {
+      clauses.push(`${folded} LIKE ? ESCAPE '\\'`);
+      params.push(w);
+    }
+  }
   return { sql: clauses.join(' AND '), params };
 }

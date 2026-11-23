@@ -1,6 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Button, Card, Empty, Input, Loading, Notice, PageHeader, Pill, Select, StatTile, centsToInput, errorMessage, formatDate, parseBRL, whatsappLink } from '@familia/ui';
+import {
+  Button,
+  Card,
+  Empty,
+  Input,
+  Loading,
+  Notice,
+  PageHeader,
+  Pill,
+  Segmented,
+  Select,
+  StatTile,
+  centsToInput,
+  errorMessage,
+  formatDate,
+  matchesSearch,
+  parseBRL,
+  sortRows,
+  whatsappLink,
+} from '@familia/ui';
 import { PAYMENT_LABEL, type PaymentMethod, type Sale, formatBRL } from '../../shared';
 import { todayBR } from '../api';
 import { useBiz } from '../context';
@@ -54,30 +73,62 @@ export function Receivables() {
   // Só vence quem tem data combinada; sem data, mostra há quanto tempo está em aberto.
   const overdue = open.filter((s) => s.dueDate !== null && s.dueDate < today);
   const daysOpen = (d: string) => Math.max(0, Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${d}T12:00:00Z`)) / 86400_000));
+  const [order, setOrder] = useState<'due' | 'amount' | 'customer'>('due');
+  const [search, setSearch] = useState('');
+  const list = sortRows(
+    open.filter((s) => matchesSearch(search, s.customerName, ...s.items.map((i) => i.description))),
+    order === 'amount' ? { key: 'amount', dir: 'desc' } : { key: order, dir: 'asc' },
+    {
+      // Sem data combinada conta pela data da venda: quem está em aberto há mais tempo aparece antes.
+      due: (s: Sale) => s.dueDate ?? s.date,
+      amount: (s: Sale) => s.balanceCents,
+      customer: (s: Sale) => s.customerName,
+    },
+  );
 
   return (
     <>
-      <PageHeader eyebrow={business.name} title="A receber (fiado)" description="Vendas a prazo em aberto, da data combinada mais antiga para a mais nova." />
+      <PageHeader eyebrow={business.name} title="A receber (fiado)" description="Vendas a prazo em aberto. Por padrão, da data combinada mais antiga para a mais nova." />
       {sales.isError && <Notice tone="error">{errorMessage(sales.error)}</Notice>}
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-3">
         <StatTile label="Total a receber" value={formatBRL(total)} sub={`${new Set(open.map((s) => s.customerId)).size} cliente(s)`} />
         <StatTile label="Vencido" value={formatBRL(overdue.reduce((a, s) => a + s.balanceCents, 0))} sub={`${overdue.length} venda(s) depois da data combinada`} />
         <StatTile label="Sem data combinada" value={open.filter((s) => !s.dueDate).length} sub="Combine uma data ao vender fiado" />
       </div>
-      <Card>
+      <Card
+        actions={
+          open.length > 0 && (
+            <>
+              <Input type="search" className="w-full sm:w-56" placeholder="Buscar cliente…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar cliente" />
+              <Segmented<'due' | 'amount' | 'customer'>
+                label="Ordenar"
+                value={order}
+                onChange={setOrder}
+                options={[
+                  { value: 'due', label: 'Vencimento' },
+                  { value: 'amount', label: 'Maior valor' },
+                  { value: 'customer', label: 'Cliente' },
+                ]}
+              />
+            </>
+          )
+        }
+      >
         {sales.isLoading ? (
           <Loading />
         ) : !open.length ? (
           <Empty>Ninguém devendo. 🎉</Empty>
+        ) : !list.length ? (
+          <Empty>Ninguém com essa busca.</Empty>
         ) : (
           <ul className="grid gap-3">
-            {open.map((s) => {
+            {list.map((s) => {
               const late = s.dueDate !== null && s.dueDate < today;
               const first = s.customerName?.split(' ')[0] ?? '';
               const msg = `Oi, ${first}! Tudo bem? Passando para lembrar do valor de ${formatBRL(s.balanceCents)} das suas compras na ${business.name}${s.dueDate ? `, combinado para ${formatDate(s.dueDate)}` : ''}. Pode ser por Pix 😊`;
               const wa = whatsappLink(s.customerPhone, msg);
               return (
-                <li key={s.id} className="rounded-xl border border-line bg-card-2/40 p-4">
+                <li key={s.id} className="min-w-0 rounded-xl border border-line bg-card-2/40 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">

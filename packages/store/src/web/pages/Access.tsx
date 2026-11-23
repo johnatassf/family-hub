@@ -1,9 +1,57 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { useNavigate } from 'react-router';
 import type { Member } from '@familia/shared';
-import { Button, Card, Loading, Notice, PageHeader, Pill, Select, apiFetch, errorMessage } from '@familia/ui';
+import { Button, Card, Field, Input, Loading, Notice, PageHeader, Pill, Select, apiFetch, errorMessage } from '@familia/ui';
 import { BIZ_ROLE_LABEL } from '../../shared';
+import { businessesQuery } from '../active';
 import { useBiz } from '../context';
+
+/** Exclusão da loja inteira (só a dona). Pede o nome da loja para não excluir por engano. */
+function DeleteBusinessCard() {
+  const { api, key, business } = useBiz();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [confirm, setConfirm] = useState('');
+  const del = useMutation({
+    mutationFn: () => api.deleteBusiness(confirm),
+    onSuccess: async () => {
+      qc.removeQueries({ queryKey: key });
+      await qc.invalidateQueries({ queryKey: businessesQuery.queryKey });
+      navigate('/loja', { replace: true }); // abre outra loja da pessoa, ou a tela de criar loja
+    },
+  });
+  const matches = confirm.trim() === business.name.trim();
+  return (
+    <Card title="Excluir loja" className="mt-5 border-danger/40">
+      <p className="text-sm text-muted">
+        Apaga a loja <b className="text-ink">{business.name}</b> e tudo dela: produtos e kits, clientes, vendas, fiado e recebimentos, estoque, boletos e os
+        acessos de quem ajuda. <b className="text-danger">Não dá para desfazer.</b>
+      </p>
+      {del.isError && (
+        <div className="mt-4">
+          <Notice tone="error">{errorMessage(del.error)}</Notice>
+        </div>
+      )}
+      <form
+        className="mt-4 grid gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (matches) del.mutate();
+        }}
+      >
+        <Field label={`Para confirmar, digite o nome da loja: ${business.name}`}>
+          <Input value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" />
+        </Field>
+        <div>
+          <Button type="submit" variant="danger" disabled={!matches} loading={del.isPending}>
+            Excluir loja e todos os dados
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
 
 export function Access() {
   const { api, key, business } = useBiz();
@@ -76,6 +124,7 @@ export function Access() {
           )}
         </Card>
       )}
+      {owner && <DeleteBusinessCard />}
     </>
   );
 }

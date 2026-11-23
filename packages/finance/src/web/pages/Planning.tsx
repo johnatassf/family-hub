@@ -14,16 +14,18 @@ import {
   Pill,
   Segmented,
   Select,
+  SortTh,
   StatTile,
   centsToInput,
   cx,
   errorMessage,
   formatMonth,
   parseBRL,
+  sortRows,
   tableClass,
   tdClass,
-  thClass,
   useSession,
+  useSort,
 } from '@familia/ui';
 import { type PlanEntry, type PlanScope, type ProjectionMonth, formatBRL } from '../../shared';
 import { type EntryInput, financeApi } from '../api';
@@ -38,11 +40,12 @@ const STATUS: Record<ProjectionMonth['status'], { label: string; icon: string; t
 };
 
 const describeFrequency = (e: PlanEntry) =>
-  e.frequency === 'monthly'
+  (e.amountMode === 'average' && e.frequency === 'monthly' ? 'pela média das contas (veja Gastos fixos) · ' : '') +
+  (e.frequency === 'monthly'
     ? `todo mês${e.endMonth ? ` até ${formatMonth(e.endMonth)}` : ''}`
     : e.frequency === 'yearly'
       ? `todo ano em ${MONTH_NAMES[(e.monthOfYear ?? 1) - 1]}`
-      : `uma vez em ${formatMonth(e.startMonth)}`;
+      : `uma vez em ${formatMonth(e.startMonth)}`);
 
 // ---------- Projeção + simulador ----------
 
@@ -172,6 +175,7 @@ function EntriesCard({ current }: { current: string }) {
   const suggestions = useQuery({ queryKey: ['finance', 'plan', 'suggestions'], queryFn: financeApi.suggestions, staleTime: 5 * 60_000 });
   const [form, setForm] = useState<Partial<EntryInput> | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [order, setOrder] = useState<'amount' | 'name'>('amount');
   const del = useMutation({ mutationFn: financeApi.deleteEntry, onSuccess: () => qc.invalidateQueries({ queryKey: ['finance', 'plan'] }) });
   const toggle = useMutation({
     mutationFn: (e: PlanEntry) => financeApi.updateEntry(e.id, { visibility: e.visibility === 'family' ? 'private' : 'family' }),
@@ -181,12 +185,16 @@ function EntriesCard({ current }: { current: string }) {
   const pending = (suggestions.data ?? []).filter((s) => !known.has(s.name.toLowerCase()) && !dismissed.has(s.name));
 
   const list = (kind: 'income' | 'expense') => {
-    const rows = entries.data?.filter((e) => e.kind === kind) ?? [];
+    const rows = sortRows(
+      entries.data?.filter((e) => e.kind === kind) ?? [],
+      order === 'amount' ? { key: 'amount', dir: 'desc' } : { key: 'name', dir: 'asc' },
+      { amount: (e: PlanEntry) => e.amountCents, name: (e: PlanEntry) => e.name },
+    );
     if (!rows.length) return <Empty>{kind === 'income' ? 'Nenhuma renda cadastrada.' : 'Nenhum gasto fixo cadastrado.'}</Empty>;
     return (
       <ul className="grid gap-2">
         {rows.map((e) => (
-          <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2.5 text-sm">
+          <li key={e.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2.5 text-sm">
             <div className="min-w-0">
               <div className="truncate text-ink">{e.name}</div>
               <div className="text-xs text-muted">
@@ -216,11 +224,22 @@ function EntriesCard({ current }: { current: string }) {
     <Card
       title="Rendas e gastos fixos"
       actions={
-        !form && (
-          <Button size="sm" onClick={() => setForm({})}>
-            + Adicionar
-          </Button>
-        )
+        <>
+          <Segmented<'amount' | 'name'>
+            label="Ordenar rendas e gastos fixos"
+            value={order}
+            onChange={setOrder}
+            options={[
+              { value: 'amount', label: 'Maior valor' },
+              { value: 'name', label: 'Nome' },
+            ]}
+          />
+          {!form && (
+            <Button size="sm" onClick={() => setForm({})}>
+              + Adicionar
+            </Button>
+          )}
+        </>
       }
     >
       {(entries.isError || del.isError) && <Notice tone="error">{errorMessage(entries.error ?? del.error)}</Notice>}
@@ -330,6 +349,20 @@ export function Planning() {
     placeholderData: keepPreviousData,
   });
   const p = projection.data;
+  const STATUS_RANK = { ok: 0, high: 1, deficit: 2 } as const;
+  const monthsTable = useSort<ProjectionMonth, 'month' | 'income' | 'commit' | 'free' | 'balance' | 'status'>(
+    p?.months ?? [],
+    {
+      month: (m) => m.month,
+      income: (m) => m.incomeCents,
+      commit: (m) => m.commitPct,
+      free: (m) => m.freeCents,
+      balance: (m) => m.balanceCents,
+      status: (m) => STATUS_RANK[m.status],
+    },
+    { key: 'month', dir: 'asc' },
+  );
+  const mth = { sort: monthsTable.sort, onSort: monthsTable.setSort };
   const first = p?.months[0];
   const avgFree = p ? Math.round(p.months.reduce((a, m) => a + m.freeCents, 0) / p.months.length) : 0;
   const verdict = p?.simulation?.verdict;
@@ -440,16 +473,28 @@ export function Planning() {
               <table className={tableClass}>
                 <thead>
                   <tr>
-                    <th className={thClass}>Mês</th>
-                    <th className={cx(thClass, 'text-right')}>Renda</th>
-                    <th className={cx(thClass, 'text-right')}>Comprometido</th>
-                    <th className={cx(thClass, 'text-right')}>Livre</th>
-                    <th className={cx(thClass, 'text-right')}>Saldo previsto</th>
-                    <th className={thClass}>Situação</th>
+                    <SortTh k="month" {...mth}>
+                      Mês
+                    </SortTh>
+                    <SortTh k="income" {...mth} first="desc" align="right">
+                      Renda
+                    </SortTh>
+                    <SortTh k="commit" {...mth} first="desc" align="right">
+                      Comprometido
+                    </SortTh>
+                    <SortTh k="free" {...mth} align="right">
+                      Livre
+                    </SortTh>
+                    <SortTh k="balance" {...mth} align="right">
+                      Saldo previsto
+                    </SortTh>
+                    <SortTh k="status" {...mth} first="desc">
+                      Situação
+                    </SortTh>
                   </tr>
                 </thead>
                 <tbody>
-                  {p.months.map((m) => (
+                  {monthsTable.sorted.map((m) => (
                     <tr key={m.month}>
                       <td className={tdClass}>{formatMonth(m.month)}</td>
                       <td className={cx(tdClass, 'text-right tabular-nums')}>{formatBRL(m.incomeCents)}</td>

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { type AppEnv, parseJson } from '@familia/core';
 import { currentMonth, monthDiff } from '../planning';
 import type { FinanceEnv } from './env';
+import * as fixed from './fixed-service';
 import * as goals from './goals-service';
 import * as plan from './planning-service';
 
@@ -22,8 +23,17 @@ const entrySchema = z
     startMonth: month,
     endMonth: month.nullable().optional(),
     visibility: visibility.default('private'),
+    amountMode: z.enum(['fixed', 'average']).optional(),
+    matchText: z.string().trim().max(60).nullable().optional(),
+    avgMonths: z.number().int().min(1).max(12).optional(),
+    dueDay: z.number().int().min(1).max(31).nullable().optional(),
   })
   .strict();
+
+const previewQuery = z.object({
+  match: z.string().trim().min(2).max(60),
+  avgMonths: z.coerce.number().int().min(1).max(12).default(3),
+});
 
 const settingsSchema = z
   .object({
@@ -94,6 +104,15 @@ export function registerPlanningRoutes(r: Hono<AppEnv<FinanceEnv>>) {
     return c.json({ ok: true });
   });
   r.get('/plan/suggestions', async (c) => c.json(await plan.getSuggestions(c.env.DB, c.var.ctx)));
+
+  // Gastos fixos (tela própria): média das contas, se o mês já foi pago e contas encontradas nas transações.
+  r.get('/plan/fixed', async (c) => c.json(await fixed.getFixedExpenses(c.env.DB, c.var.ctx, await plan.listEntries(c.env.DB, c.var.ctx))));
+  r.get('/plan/fixed/preview', async (c) => {
+    const q = previewQuery.safeParse(c.req.query());
+    if (!q.success) return c.json({ months: [], averageCents: null, samples: [] });
+    return c.json(await fixed.previewFixed(c.env.DB, c.var.ctx, q.data.match, q.data.avgMonths));
+  });
+  r.get('/plan/fixed/suggestions', async (c) => c.json(await fixed.getBillSuggestions(c.env.DB, c.var.ctx)));
 
   // Parâmetros e projeção
   r.get('/plan/settings', async (c) => c.json(await plan.getSettings(c.env.DB, c.var.ctx.householdId)));

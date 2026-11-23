@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useMemo, useState } from 'react';
-import { Outlet } from 'react-router';
+import { Outlet, useNavigate } from 'react-router';
 import { Button, Card, Field, Input, Loading, Notice, PageHeader, errorMessage, useSession } from '@familia/ui';
 import type { Business } from '../shared';
-import { type StoreApi, createBusiness, listBusinesses, storeApi } from './api';
+import { businessesQuery, pickBusiness, setActiveBusinessId, useActiveBusinessId } from './active';
+import { type StoreApi, createBusiness, storeApi } from './api';
 
 interface BizValue {
   business: Business;
@@ -21,17 +22,31 @@ export function useBiz(): BizValue {
   return v;
 }
 
-function Setup() {
+/** Criação de loja: a primeira (ninguém tem loja ainda) ou mais uma (quem já tem ou já ajuda em outra). */
+function Setup({ another = false }: { another?: boolean }) {
   const { me } = useSession();
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [name, setName] = useState(`${me.user.name.split(' ')[0]} — Loja de presentes`);
-  const create = useMutation({ mutationFn: () => createBusiness(name.trim()), onSuccess: () => qc.invalidateQueries({ queryKey: ['store', 'businesses'] }) });
+  const create = useMutation({
+    mutationFn: () => createBusiness(name.trim()),
+    onSuccess: async ({ id }) => {
+      setActiveBusinessId(id); // a loja nova vira o ambiente aberto
+      await qc.invalidateQueries({ queryKey: businessesQuery.queryKey });
+      navigate('/loja');
+    },
+  });
   return (
     <>
-      <PageHeader eyebrow="Empresa" title="Loja de presentes" description="Controle da loja: vendas (inclusive fiado), clientes, produtos, kits e cestas, estoque e boletos." />
-      <Card title="Ativar o controle da loja" className="max-w-xl">
+      <PageHeader
+        eyebrow="Empresa"
+        title={another ? 'Nova loja' : 'Loja de presentes'}
+        description="Controle da loja: vendas (inclusive fiado), clientes, produtos, kits e cestas, estoque e boletos."
+      />
+      <Card title={another ? 'Criar outra loja' : 'Ativar o controle da loja'} className="max-w-xl">
         <p className="mb-4 text-sm text-muted">
           Os dados da loja são só seus: ninguém da família vê, a não ser quem você adicionar depois (como ajudante ou só para visualizar).
+          {another && ' Para trocar entre suas lojas e o pessoal, use o seletor no topo do menu.'}
         </p>
         {create.isError && <Notice tone="error">{errorMessage(create.error)}</Notice>}
         <form
@@ -46,7 +61,7 @@ function Setup() {
           </Field>
           <div>
             <Button type="submit" loading={create.isPending}>
-              Ativar loja
+              {another ? 'Criar loja' : 'Ativar loja'}
             </Button>
           </div>
         </form>
@@ -55,10 +70,16 @@ function Setup() {
   );
 }
 
-/** Carrega a empresa da pessoa; sem empresa, mostra a ativação. */
+/** Rota /loja/nova: cria mais uma loja mesmo para quem já tem ou já ajuda em outra. */
+export function NewBusiness() {
+  return <Setup another />;
+}
+
+/** Carrega a loja ativa (escolhida no seletor de ambiente); sem nenhuma loja, mostra a ativação. */
 export function StoreGate() {
-  const businesses = useQuery({ queryKey: ['store', 'businesses'], queryFn: listBusinesses });
-  const business = businesses.data?.[0];
+  const businesses = useQuery(businessesQuery);
+  const activeId = useActiveBusinessId();
+  const business = businesses.data ? pickBusiness(businesses.data, activeId) : undefined;
   const value = useMemo<BizValue | null>(
     () => (business ? { business, api: storeApi(business.id), canWrite: business.role !== 'viewer', key: ['store', business.id] } : null),
     [business],

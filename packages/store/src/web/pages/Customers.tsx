@@ -1,6 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useState } from 'react';
-import { Button, Card, Empty, Field, Input, Loading, Notice, PageHeader, cx, errorMessage, formatDate, tableClass, tdClass, thClass, whatsappLink } from '@familia/ui';
+import {
+  Button,
+  Card,
+  Empty,
+  Field,
+  Input,
+  Loading,
+  Notice,
+  PageHeader,
+  SortTh,
+  cx,
+  errorMessage,
+  formatDate,
+  matchesSearch,
+  tableClass,
+  tdClass,
+  thClass,
+  useSort,
+  whatsappLink,
+} from '@familia/ui';
 import { type Customer, formatBRL } from '../../shared';
 import { useBiz } from '../context';
 
@@ -92,7 +111,20 @@ export function Customers() {
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<{ id: string; mode: 'edit' | 'history' } | null>(null);
   const [search, setSearch] = useState('');
-  const list = (customers.data ?? []).filter((c) => !search || c.name.toLowerCase().includes(search.toLowerCase()));
+  const filtered = (customers.data ?? []).filter((c) => matchesSearch(search, c.name, c.phone, c.notes));
+  const { sorted: list, sort, setSort } = useSort<Customer, 'name' | 'phone' | 'birthday' | 'spent' | 'balance' | 'last'>(
+    filtered,
+    {
+      name: (c) => c.name,
+      phone: (c) => c.phone,
+      birthday: (c) => c.birthday, // MM-DD: ordena pelo calendário
+      spent: (c) => c.totalSpentCents,
+      balance: (c) => c.balanceCents,
+      last: (c) => c.lastPurchase,
+    },
+    { key: 'name', dir: 'asc' },
+  );
+  const th = { sort, onSort: setSort };
   return (
     <>
       <PageHeader
@@ -114,7 +146,7 @@ export function Customers() {
           <CustomerForm onDone={() => setCreating(false)} />
         </div>
       )}
-      <Card actions={<Input className="w-64" placeholder="Buscar cliente…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar cliente" />} title={`${list.length} cliente(s)`}>
+      <Card actions={<Input type="search" className="w-full sm:w-64" placeholder="Buscar cliente…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar cliente" />} title={`${list.length} cliente(s)`}>
         {customers.isLoading ? (
           <Loading />
         ) : list.length ? (
@@ -122,12 +154,24 @@ export function Customers() {
             <table className={tableClass}>
               <thead>
                 <tr>
-                  <th className={thClass}>Cliente</th>
-                  <th className={thClass}>WhatsApp</th>
-                  <th className={thClass}>Aniversário</th>
-                  <th className={cx(thClass, 'text-right')}>Já comprou</th>
-                  <th className={cx(thClass, 'text-right')}>Deve</th>
-                  <th className={thClass}>Última compra</th>
+                  <SortTh k="name" {...th}>
+                    Cliente
+                  </SortTh>
+                  <SortTh k="phone" {...th}>
+                    WhatsApp
+                  </SortTh>
+                  <SortTh k="birthday" {...th}>
+                    Aniversário
+                  </SortTh>
+                  <SortTh k="spent" {...th} first="desc" align="right">
+                    Já comprou
+                  </SortTh>
+                  <SortTh k="balance" {...th} first="desc" align="right">
+                    Deve
+                  </SortTh>
+                  <SortTh k="last" {...th} first="desc">
+                    Última compra
+                  </SortTh>
                   <th className={thClass} />
                 </tr>
               </thead>
@@ -176,7 +220,7 @@ export function Customers() {
             </table>
           </div>
         ) : (
-          <Empty>Nenhum cliente.</Empty>
+          <Empty>{search ? 'Nenhum cliente com essa busca.' : 'Nenhum cliente.'}</Empty>
         )}
       </Card>
     </>

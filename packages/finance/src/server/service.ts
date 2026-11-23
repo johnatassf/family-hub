@@ -2,9 +2,20 @@
 // (e, no futuro, por um servidor MCP) sem duplicar regra de acesso.
 import { type RequestCtx, audit, fail, isMember, newId, nowIso } from '@familia/core';
 import { isManager } from '@familia/shared';
-import type { FinAccount, FinCategoriesResponse, FinItem, FinSummary, FinTransaction, Visibility } from '../shared';
+import {
+  type FinAccount,
+  type FinCategoriesResponse,
+  type FinItem,
+  type FinSummary,
+  type FinTransaction,
+  type SimilarTxResponse,
+  THIRD_PARTY_CATEGORY,
+  type TxSortKey,
+  type Visibility,
+} from '../shared';
 import { type TxFilters, txWhere, visibleAccounts } from './access';
 import { norm } from './classify';
+import { anchorToken, descriptionPattern, similarity, similarityTokens } from './similar';
 import { type FinanceEnv, membersCanConnect } from './env';
 import { PluggyError, type PluggyClient } from './pluggy';
 import { type ItemRow, ensureFinanceDefaults, syncItem } from './sync';
@@ -66,13 +77,84 @@ const toTx = (ctx: RequestCtx, r: TxDbRow): FinTransaction => ({
   cardLast4: r.card_last4,
 });
 
-export async function listTransactions(db: D1Database, ctx: RequestCtx, f: TxFilters, limit = 1000, offset = 0) {
+/** Ordem das colunas da lista. Só estas expressões entram no SQL (a coluna vem de uma lista fechada). */
+const TX_ORDER: Record<TxSortKey, string> = {
+  date: 't.date',
+  description: 't.description COLLATE NOCASE',
+  account: `COALESCE(a.nickname, a.name, '') COLLATE NOCASE`,
+  spender: 'COALESCE(au.name, ou.name) COLLATE NOCASE',
+  category: 't.category COLLATE NOCASE',
+  month: 't.reference_month',
+  // Pelo tamanho do valor: "maior primeiro" traz as maiores compras e entradas, não só as entradas.
+  amount: 'ABS(t.amount_cents)',
+};
+
+export interface TxOrder {
+  sort?: TxSortKey;
+  dir?: 'asc' | 'desc';
+}
+
+export async function listTransactions(db: D1Database, ctx: RequestCtx, f: TxFilters, limit = 1000, offset = 0, order: TxOrder = {}) {
   const w = txWhere(ctx, f);
+  const by = TX_ORDER[order.sort ?? 'date'] ?? TX_ORDER.date;
+  const dir = order.dir === 'asc' ? 'ASC' : 'DESC';
   const { results } = await db
-    .prepare(`${TX_SELECT} WHERE ${w.sql} ORDER BY t.date DESC, t.id DESC LIMIT ? OFFSET ?`)
+    .prepare(`${TX_SELECT} WHERE ${w.sql} ORDER BY ${by} ${dir}, t.date DESC, t.id DESC LIMIT ? OFFSET ?`)
     .bind(...w.params, limit, offset)
     .all<TxDbRow>();
   return results.map((r) => toTx(ctx, r));
+}
+
+/**
+ * Lançamentos da própria pessoa parecidos com `txId` e ainda em outra categoria: a sugestão que aparece
+ * depois de trocar a categoria de um deles. Pré-filtra no banco pela palavra que identifica a loja.
+ */
+export async function similarTransactions(db: D1Database, ctx: RequestCtx, txId: string): Promise<SimilarTxResponse> {
+  const v = visibleAccounts(ctx);
+  const base = await db
+    .prepare(
+      `SELECT t.description, t.category, a.owner_user_id FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id
+        WHERE t.id = ? AND ${v.sql}`,
+    )
+    .bind(txId, ...v.params)
+    .first<{ description: string; category: string; owner_user_id: string }>();
+  if (!base || base.owner_user_id !== ctx.userId) return fail(404, 'NOT_FOUND', 'Transação não encontrada.');
+
+  const pattern = descriptionPattern(base.description);
+  const tokens = similarityTokens(base.description);
+  const anchor = anchorToken(tokens) ?? [...tokens].sort((a, b) => b.length - a.length)[0];
+  if (!anchor) return { pattern, category: base.category, transactions: [], sameIds: [] };
+
+  const w = txWhere(ctx, { scope: 'mine', search: anchor });
+  const { results } = await db
+    .prepare(`${TX_SELECT} WHERE ${w.sql} AND t.id <> ? AND t.category <> ? ORDER BY t.date DESC, t.id DESC LIMIT 1000`)
+    .bind(...w.params, txId, base.category)
+    .all<TxDbRow>();
+  const same: TxDbRow[] = [];
+  const related: TxDbRow[] = [];
+  for (const r of results) {
+    const kind = similarity(tokens, similarityTokens(r.description));
+    if (kind === 'same') same.push(r);
+    else if (kind === 'related') related.push(r);
+  }
+  const transactions = [...same, ...related].slice(0, 100).map((r) => toTx(ctx, r));
+  return { pattern, category: base.category, transactions, sameIds: same.slice(0, 100).map((r) => r.id) };
+}
+
+/** Troca a categoria de vários lançamentos de uma vez. Só os da própria pessoa mudam; os demais são ignorados. */
+export async function categorizeMany(db: D1Database, ctx: RequestCtx, ids: string[], category: string) {
+  await ensureFinanceDefaults(db, ctx.householdId);
+  const ok = await db.prepare(`SELECT 1 FROM fin_categories WHERE household_id = ? AND name = ?`).bind(ctx.householdId, category).first();
+  if (!ok) fail(400, 'VALIDATION', 'Categoria inválida.');
+  const res = await db
+    .prepare(
+      `UPDATE fin_transactions SET category = ?, confidence = 'Manual', updated_at = ?
+        WHERE id IN (SELECT value FROM json_each(?))
+          AND account_id IN (SELECT id FROM fin_accounts WHERE household_id = ? AND owner_user_id = ?)`,
+    )
+    .bind(category, nowIso(), JSON.stringify(ids), ctx.householdId, ctx.userId)
+    .run();
+  return { updated: res.meta.changes ?? 0 };
 }
 
 export async function summary(db: D1Database, ctx: RequestCtx, f: TxFilters): Promise<FinSummary> {
@@ -82,44 +164,68 @@ export async function summary(db: D1Database, ctx: RequestCtx, f: TxFilters): Pr
   const joins = `FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id`;
   const from = `${joins} WHERE ${w.sql}`;
   const fromMonth = `${joins} WHERE ${wm.sql}`;
-  const [months, categories, byPerson, counts] = await db.batch([
+  // Cartão: compras − estornos (o que vem na fatura). Conta: saídas e entradas separadas.
+  const isCard = `COALESCE(a.type, '') = 'CREDIT'`;
+  // Gasto de um lançamento, igual ao total do mês: no cartão o estorno abate; na conta só saídas contam.
+  const spent = `CASE WHEN ${isCard} THEN -t.amount_cents WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END`;
+  // Contas pagas para outras pessoas (categoria Terceiros): fora dos gastos e das entradas da família.
+  const own = `t.category <> '${THIRD_PARTY_CATEGORY}'`;
+  const [months, categories, byPerson, counts, byMethod] = await db.batch([
     db
       .prepare(
         `SELECT t.reference_month AS month,
-                SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS expensesCents,
-                SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS incomeCents,
-                SUM(t.amount_cents) AS netCents
+                SUM(CASE WHEN ${own} AND ${isCard} THEN -t.amount_cents ELSE 0 END) AS cardCents,
+                SUM(CASE WHEN ${own} AND NOT ${isCard} AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS accountCents,
+                SUM(CASE WHEN ${own} AND NOT ${isCard} AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS incomeCents,
+                SUM(CASE WHEN NOT ${own} AND ${isCard} THEN -t.amount_cents ELSE 0 END) AS thirdPartyCardCents,
+                SUM(CASE WHEN NOT ${own} AND NOT ${isCard} AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS thirdPartyAccountCents
            ${from} AND t.excluded = 0 GROUP BY t.reference_month ORDER BY t.reference_month`,
       )
       .bind(...w.params),
     db
       .prepare(
-        `SELECT t.category, SUM(-t.amount_cents) AS totalCents ${fromMonth} AND t.excluded = 0 AND t.amount_cents < 0
-          GROUP BY t.category ORDER BY totalCents DESC`,
+        `SELECT t.category, SUM(${spent}) AS totalCents ${fromMonth} AND t.excluded = 0 AND ${own}
+          GROUP BY t.category HAVING totalCents > 0 ORDER BY totalCents DESC`,
       )
       .bind(...wm.params),
     db
       .prepare(
-        `SELECT p.id AS userId, p.name, SUM(-t.amount_cents) AS expensesCents
+        `SELECT p.id AS userId, p.name, SUM(${spent}) AS expensesCents
            ${joins} JOIN "user" p ON p.id = COALESCE(t.assigned_user_id, a.owner_user_id)
-          WHERE ${wm.sql} AND t.excluded = 0 AND t.amount_cents < 0
-          GROUP BY p.id, p.name ORDER BY expensesCents DESC`,
+          WHERE ${wm.sql} AND t.excluded = 0 AND ${own}
+          GROUP BY p.id, p.name HAVING expensesCents > 0 ORDER BY expensesCents DESC`,
       )
       .bind(...wm.params),
     db
       .prepare(
         `SELECT count(*) AS total,
-                SUM(CASE WHEN t.confidence = 'Baixa' OR t.category = 'Outros' THEN 1 ELSE 0 END) AS review ${fromMonth}`,
+                SUM(CASE WHEN t.confidence = 'Baixa' OR t.category = 'Outros' THEN 1 ELSE 0 END) AS review,
+                SUM(CASE WHEN t.excluded = 1 AND t.amount_cents < 0 AND NOT ${isCard} AND t.category = 'Transferências'
+                          AND t.payment_method IN ('pix', 'transfer') THEN -t.amount_cents ELSE 0 END) AS moved
+           ${fromMonth}`,
+      )
+      .bind(...wm.params),
+    db
+      .prepare(
+        `SELECT t.payment_method AS method, SUM(-t.amount_cents) AS totalCents
+           ${fromMonth} AND t.excluded = 0 AND t.amount_cents < 0 AND NOT ${isCard} AND ${own}
+          GROUP BY t.payment_method ORDER BY totalCents DESC`,
       )
       .bind(...wm.params),
   ]);
-  const c = (counts?.results[0] ?? {}) as { total?: number; review?: number };
+  const c = (counts?.results[0] ?? {}) as { total?: number; review?: number; moved?: number | null };
+  const rows = (months?.results ?? []) as Omit<FinSummary['months'][number], 'expensesCents' | 'netCents'>[];
   return {
-    months: (months?.results ?? []) as FinSummary['months'],
+    months: rows.map((r) => {
+      const expensesCents = r.cardCents + r.accountCents;
+      return { ...r, expensesCents, netCents: r.incomeCents - expensesCents };
+    }),
     categories: (categories?.results ?? []) as FinSummary['categories'],
     byPerson: (byPerson?.results ?? []) as FinSummary['byPerson'],
+    byMethod: (byMethod?.results ?? []) as FinSummary['byMethod'],
     total: c.total ?? 0,
     review: c.review ?? 0,
+    movedBetweenAccountsCents: c.moved ?? 0,
   };
 }
 
@@ -354,16 +460,25 @@ const requireManager = (ctx: RequestCtx) => {
   if (!isManager(ctx.role)) fail(403, 'FORBIDDEN', 'Apenas dono(a) ou administrador(a) altera categorias e regras.');
 };
 
-export async function addCategory(db: D1Database, ctx: RequestCtx, name: string) {
+/**
+ * Cria a categoria e devolve o nome que ficou valendo. Se já existe uma igual a menos de maiúsculas e
+ * acentos ("saude" e "Saúde"), devolve a existente em vez de criar outra quase igual.
+ */
+export async function addCategory(db: D1Database, ctx: RequestCtx, name: string): Promise<{ name: string; created: boolean }> {
   requireManager(ctx);
   await ensureFinanceDefaults(db, ctx.householdId);
+  const clean = name.trim().replace(/\s+/g, ' ');
+  const { results } = await db.prepare(`SELECT name FROM fin_categories WHERE household_id = ?`).bind(ctx.householdId).all<{ name: string }>();
+  const same = results.find((c) => norm(c.name) === norm(clean));
+  if (same) return { name: same.name, created: false };
   await db
     .prepare(
       `INSERT OR IGNORE INTO fin_categories (household_id, name, sort_order)
        VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM fin_categories WHERE household_id = ?))`,
     )
-    .bind(ctx.householdId, name, ctx.householdId)
+    .bind(ctx.householdId, clean, ctx.householdId)
     .run();
+  return { name: clean, created: true };
 }
 
 export async function addRule(db: D1Database, ctx: RequestCtx, pattern: string, category: string) {
@@ -374,10 +489,12 @@ export async function addRule(db: D1Database, ctx: RequestCtx, pattern: string, 
   const normalized = norm(pattern);
   if (normalized.length < 2) fail(400, 'VALIDATION', 'Padrão muito curto.');
   try {
+    // A regra nova entra no começo da lista: é mais específica que as padrão e precisa vencer
+    // (ex.: "UBER EATS" → Alimentação antes de "UBER" → Transporte).
     await db
       .prepare(
         `INSERT INTO fin_category_rules (household_id, pattern, category, priority, created_at)
-         VALUES (?, ?, ?, (SELECT COALESCE(MAX(priority), 0) + 1 FROM fin_category_rules WHERE household_id = ?), ?)`,
+         VALUES (?, ?, ?, (SELECT COALESCE(MIN(priority), 0) - 1 FROM fin_category_rules WHERE household_id = ?), ?)`,
       )
       .bind(ctx.householdId, normalized, category, ctx.householdId, nowIso())
       .run();
@@ -402,8 +519,8 @@ const csvCell = (v: unknown) => {
   return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-export async function exportCsv(db: D1Database, ctx: RequestCtx, f: TxFilters) {
-  const rows = await listTransactions(db, ctx, f, 50_000);
+export async function exportCsv(db: D1Database, ctx: RequestCtx, f: TxFilters, order: TxOrder = {}) {
+  const rows = await listTransactions(db, ctx, f, 50_000, 0, order);
   const header = ['Data de referência', 'Mês', 'Conta', 'Dono(a)', 'Quem gastou', 'Descrição', 'Valor', 'Tipo', 'Categoria', 'Parcela', 'Excluído', 'Confiança', 'Cartão', 'Pluggy ID'];
   const lines = rows.map((r) =>
     [

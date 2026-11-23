@@ -19,6 +19,7 @@ import {
 import type { FinBill, InstallmentsResponse, PlanEntry, PlanScope, PlanSettings, ProjectionResponse, Visibility } from '../shared';
 import { type TxFilters, txWhere, visibleAccounts } from './access';
 import { applyReferenceMonths } from './adjust';
+import { averageAmounts } from './fixed-service';
 
 /**
  * Contas que entram no planejamento. Subconjunto da regra de visibilidade:
@@ -39,7 +40,7 @@ async function loadInstallmentRows(db: D1Database, where: { sql: string; params:
       `SELECT t.id, t.account_id AS accountId, COALESCE(a.nickname, a.name, 'Conta') AS accountLabel, t.card_last4 AS cardLast4,
               a.owner_user_id AS ownerUserId, ou.name AS ownerName, COALESCE(au.name, ou.name) AS spenderName,
               t.description, t.amount_cents AS amountCents, t.reference_month AS referenceMonth, t.installment,
-              t.purchase_date AS purchaseDate
+              t.purchase_date AS purchaseDate, t.category
          FROM fin_transactions t
          JOIN fin_accounts a ON a.id = t.account_id
          JOIN "user" ou ON ou.id = a.owner_user_id
@@ -100,6 +101,10 @@ interface EntryRow {
   start_month: string;
   end_month: string | null;
   visibility: Visibility;
+  amount_mode: PlanEntry['amountMode'];
+  match_text: string | null;
+  avg_months: number;
+  due_day: number | null;
 }
 
 const toEntry = (ctx: RequestCtx, r: EntryRow): PlanEntry => ({
@@ -115,6 +120,10 @@ const toEntry = (ctx: RequestCtx, r: EntryRow): PlanEntry => ({
   startMonth: r.start_month,
   endMonth: r.end_month,
   visibility: r.visibility,
+  amountMode: r.amount_mode,
+  matchText: r.match_text,
+  avgMonths: r.avg_months,
+  dueDay: r.due_day,
 });
 
 const toLike = (e: PlanEntry): PlanEntryLike => ({
@@ -153,25 +162,36 @@ export interface EntryInput {
   startMonth: string;
   endMonth?: string | null;
   visibility: Visibility;
+  amountMode?: PlanEntry['amountMode'];
+  matchText?: string | null;
+  avgMonths?: number;
+  dueDay?: number | null;
 }
 
 const checkEntry = (e: Partial<EntryInput>) => {
   if (e.endMonth && e.startMonth && e.endMonth < e.startMonth) fail(400, 'VALIDATION', 'O mês final é anterior ao inicial.');
+  if (e.amountMode === 'average' && !e.matchText) fail(400, 'VALIDATION', 'Para usar a média, diga que texto procurar nas transações (ex.: ENEL).');
 };
 
+/** Texto de busca vazio vira NULL. */
+const cleanMatch = (t: string | null | undefined) => (t === undefined ? undefined : t?.trim() || null);
+
 export async function createEntry(db: D1Database, ctx: RequestCtx, input: EntryInput) {
-  checkEntry(input);
+  const matchText = cleanMatch(input.matchText) ?? null;
+  checkEntry({ ...input, matchText });
   const id = newId();
   const now = nowIso();
   await db
     .prepare(
-      `INSERT INTO plan_entries (id, household_id, owner_user_id, kind, name, amount_cents, frequency, month_of_year, start_month, end_month, visibility, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO plan_entries (id, household_id, owner_user_id, kind, name, amount_cents, frequency, month_of_year, start_month, end_month, visibility,
+                                 amount_mode, match_text, avg_months, due_day, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id, ctx.householdId, ctx.userId, input.kind, input.name, input.amountCents, input.frequency,
       input.frequency === 'yearly' ? (input.monthOfYear ?? Number(input.startMonth.slice(5, 7))) : null,
-      input.startMonth, input.frequency === 'once' ? null : (input.endMonth ?? null), input.visibility, now, now,
+      input.startMonth, input.frequency === 'once' ? null : (input.endMonth ?? null), input.visibility,
+      input.amountMode ?? 'fixed', matchText, input.avgMonths ?? 3, input.dueDay ?? null, now, now,
     )
     .run();
   return { id };
@@ -179,19 +199,26 @@ export async function createEntry(db: D1Database, ctx: RequestCtx, input: EntryI
 
 async function ownEntry(db: D1Database, ctx: RequestCtx, id: string) {
   const row = await db
-    .prepare(`SELECT start_month, end_month FROM plan_entries WHERE id = ? AND household_id = ? AND owner_user_id = ?`)
+    .prepare(`SELECT start_month, end_month, amount_mode, match_text FROM plan_entries WHERE id = ? AND household_id = ? AND owner_user_id = ?`)
     .bind(id, ctx.householdId, ctx.userId)
-    .first<{ start_month: string; end_month: string | null }>();
+    .first<{ start_month: string; end_month: string | null; amount_mode: PlanEntry['amountMode']; match_text: string | null }>();
   if (!row) fail(404, 'NOT_FOUND', 'Lançamento não encontrado.');
   return row!;
 }
 
-export async function updateEntry(db: D1Database, ctx: RequestCtx, id: string, patch: Partial<EntryInput>) {
+export async function updateEntry(db: D1Database, ctx: RequestCtx, id: string, input: Partial<EntryInput>) {
   const row = await ownEntry(db, ctx, id);
-  checkEntry({ startMonth: patch.startMonth ?? row.start_month, endMonth: patch.endMonth === undefined ? row.end_month : patch.endMonth });
+  const patch = { ...input, matchText: cleanMatch(input.matchText) };
+  checkEntry({
+    startMonth: patch.startMonth ?? row.start_month,
+    endMonth: patch.endMonth === undefined ? row.end_month : patch.endMonth,
+    amountMode: patch.amountMode ?? row.amount_mode,
+    matchText: patch.matchText === undefined ? row.match_text : patch.matchText,
+  });
   const cols: Record<string, string> = {
     kind: 'kind', name: 'name', amountCents: 'amount_cents', frequency: 'frequency', monthOfYear: 'month_of_year',
     startMonth: 'start_month', endMonth: 'end_month', visibility: 'visibility',
+    amountMode: 'amount_mode', matchText: 'match_text', avgMonths: 'avg_months', dueDay: 'due_day',
   };
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
@@ -290,7 +317,9 @@ export async function getProjection(
     getSettings(db, ctx.householdId),
     goalsForScope(db, ctx, scope),
   ]);
-  const likes = entries.map(toLike);
+  // Contas pela média (luz, água…) entram com a média das últimas contas, não com o valor cadastrado.
+  const averages = await averageAmounts(db, ctx, entries);
+  const likes = entries.map((e) => toLike({ ...e, amountCents: averages.get(e.id) ?? e.amountCents }));
   const fixedNow = likes.filter((e) => e.kind === 'expense' && occursIn(e, current)).reduce((a, e) => a + e.amountCents, 0);
   const acc = planAccounts(ctx, scope);
   const purchases = buildPurchases(await loadInstallmentRows(db, acc), current);

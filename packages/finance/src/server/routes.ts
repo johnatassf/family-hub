@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { type AppEnv, listMembers, parseJson } from '@familia/core';
+import { currentMonth } from '../planning';
+import { TX_SORT_KEYS } from '../shared';
 import type { TxFilters } from './access';
+import { cardBills } from './bills-service';
 import { type FinanceEnv, pluggyFromEnv } from './env';
 import { registerPlanningRoutes } from './planning-routes';
 import * as svc from './service';
@@ -14,11 +17,19 @@ const filtersSchema = z.object({
   member: id.optional(),
   accountId: id.optional(),
   month: month.optional(),
+  until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use AAAA-MM-DD').optional(),
   category: z.string().max(60).optional(),
   review: z.enum(['1', '0']).optional(),
+  search: z.string().trim().max(80).optional(),
+  sort: z.enum(TX_SORT_KEYS).optional(),
+  dir: z.enum(['asc', 'desc']).optional(),
   limit: z.coerce.number().int().min(1).max(5000).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
+
+const categorizeSchema = z
+  .object({ ids: z.array(id).min(1).max(500), category: z.string().min(1).max(60) })
+  .strict();
 
 const txPatchSchema = z
   .object({
@@ -43,9 +54,9 @@ const categorySchema = z.object({ name: z.string().trim().min(2).max(40) });
 
 const parseFilters = (query: Record<string, string>) => {
   const parsed = filtersSchema.safeParse(query);
-  const f = parsed.success ? parsed.data : {};
+  const { limit, offset, sort, dir, ...f } = parsed.success ? parsed.data : {};
   const filters: TxFilters = { ...f, review: f.review === '1' };
-  return { filters, limit: f.limit, offset: f.offset };
+  return { filters, limit, offset, order: { sort, dir } };
 };
 
 export function financeRoutes() {
@@ -53,9 +64,15 @@ export function financeRoutes() {
 
   r.get('/summary', async (c) => c.json(await svc.summary(c.env.DB, c.var.ctx, parseFilters(c.req.query()).filters)));
 
+  // Faturas dos cartões (mês escolhido, um antes e três depois), como no app do banco.
+  r.get('/cards/bills', async (c) => {
+    const { filters } = parseFilters(c.req.query());
+    return c.json(await cardBills(c.env.DB, c.var.ctx, { month: filters.month ?? currentMonth(), scope: filters.scope }));
+  });
+
   r.get('/transactions', async (c) => {
-    const { filters, limit, offset } = parseFilters(c.req.query());
-    return c.json(await svc.listTransactions(c.env.DB, c.var.ctx, filters, limit, offset));
+    const { filters, limit, offset, order } = parseFilters(c.req.query());
+    return c.json(await svc.listTransactions(c.env.DB, c.var.ctx, filters, limit, offset, order));
   });
 
   r.patch('/transactions/:id', async (c) => {
@@ -63,8 +80,17 @@ export function financeRoutes() {
     return c.json({ ok: true });
   });
 
+  // Parecidos com um lançamento (sugestão depois de trocar a categoria) e a troca em lote.
+  r.get('/transactions/:id/similar', async (c) => c.json(await svc.similarTransactions(c.env.DB, c.var.ctx, c.req.param('id'))));
+
+  r.post('/transactions/categorize', async (c) => {
+    const { ids, category } = await parseJson(c.req.raw, categorizeSchema);
+    return c.json(await svc.categorizeMany(c.env.DB, c.var.ctx, ids, category));
+  });
+
   r.get('/export.csv', async (c) => {
-    const csv = await svc.exportCsv(c.env.DB, c.var.ctx, parseFilters(c.req.query()).filters);
+    const { filters, order } = parseFilters(c.req.query());
+    const csv = await svc.exportCsv(c.env.DB, c.var.ctx, filters, order);
     return c.body(csv, 200, {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': 'attachment; filename="transacoes.csv"',
@@ -120,8 +146,8 @@ export function financeRoutes() {
 
   r.post('/categories', async (c) => {
     const { name } = await parseJson(c.req.raw, categorySchema);
-    await svc.addCategory(c.env.DB, c.var.ctx, name);
-    return c.json({ ok: true }, 201);
+    const result = await svc.addCategory(c.env.DB, c.var.ctx, name);
+    return c.json({ ok: true, ...result }, result.created ? 201 : 200);
   });
 
   r.post('/rules', async (c) => {

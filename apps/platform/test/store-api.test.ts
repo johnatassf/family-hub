@@ -42,6 +42,26 @@ describe('privacidade da empresa', () => {
   });
 });
 
+describe('excluir loja', () => {
+  it('só a dona exclui, confirmando o nome, e tudo da loja vai junto', async () => {
+    const product = (await post(lari, `${base()}/products`, { kind: 'product', name: 'Kaiak', costCents: 9000, priceCents: 12490, stockQty: 2 })).id;
+    await post(lari, `${base()}/sales`, { date: today, items: [{ productId: product, qty: 1, unitPriceCents: 12490 }], paymentMethod: 'pix' });
+    expect((await api(`${base()}/members/${ana.userId}`, { method: 'PUT', session: lari, body: { role: 'editor' } })).status).toBe(200);
+
+    // quem só ajuda não exclui; nome errado não exclui
+    expect((await api(base(), { method: 'DELETE', session: ana, body: { confirmName: 'Larissa — Loja de presentes' } })).status).toBe(403);
+    expect((await api(base(), { method: 'DELETE', session: lari, body: { confirmName: 'outra coisa' } })).status).toBe(400);
+
+    expect((await api(base(), { method: 'DELETE', session: lari, body: { confirmName: 'Larissa — Loja de presentes' } })).status).toBe(200);
+    expect(await json(await api('/api/store/businesses', { session: lari }))).toEqual([]);
+    expect(await json(await api('/api/store/businesses', { session: ana }))).toEqual([]);
+    for (const table of ['biz_members', 'biz_products', 'biz_sales', 'biz_sale_items', 'biz_payments', 'biz_stock_moves']) {
+      expect(await env.DB.prepare(`SELECT count(*) AS n FROM ${table}`).first(), table).toEqual({ n: 0 });
+    }
+    expect(await env.DB.prepare(`SELECT action FROM audit_log WHERE action = 'store.business_deleted'`).first()).toEqual({ action: 'store.business_deleted' });
+  });
+});
+
 describe('produtos, kits e vendas', () => {
   async function catalog() {
     const perfume = (await post(lari, `${base()}/products`, { kind: 'product', name: 'Kaiak Pulso', brand: 'Natura', costCents: 9000, priceCents: 12490, stockQty: 5, minStock: 2 })).id;

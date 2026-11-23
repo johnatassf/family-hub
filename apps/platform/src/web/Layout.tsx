@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { type HouseholdSummary, type Me, ROLE_LABEL } from '@familia/shared';
-import { ApiError, Loading, SessionContext, apiFetch, cx, getActiveHousehold, onApiError, setActiveHousehold } from '@familia/ui';
+import { ApiError, Loading, SessionContext, type WebModule, type Workspace, apiFetch, cx, getActiveHousehold, onApiError, setActiveHousehold } from '@familia/ui';
 import { signOut } from './lib/auth';
 import { usePublicConfig } from './lib/config';
 import { InstallBanner } from './lib/install';
@@ -35,22 +35,39 @@ interface NavGroup {
   items: NavEntry[];
 }
 
-/** Grupos do menu: uma área por módulo + "Conta". Com 2FA pendente, só a Segurança aparece. */
-function navGroups(me: Me): NavGroup[] {
-  const groups: NavGroup[] = me.twoFactorRequired
-    ? []
-    : webModules.map((m) => ({
-        id: m.id,
-        title: m.title,
-        items: m.nav.map((n) => ({ to: `/${m.basePath}${n.to ? `/${n.to}` : ''}`, label: n.label, icon: n.icon, end: n.to === '' })),
-      }));
-  groups.push({
-    id: 'conta',
-    title: 'Conta',
-    items: [...(me.twoFactorRequired ? [] : [{ to: '/familia', label: 'Família', icon: '⌂' }]), { to: '/seguranca', label: 'Segurança', icon: '⚿' }],
-  });
-  return groups;
+// ---------- Ambientes: "Pessoal" (módulos sem ambientes próprios) e um por loja ----------
+
+const PERSONAL = 'pessoal';
+const ENV_KEY = 'familia:ambiente';
+
+/** Módulos que formam o ambiente "Pessoal" (hoje: Finanças da família). */
+const personalModules = webModules.filter((m) => !m.useWorkspaces);
+/** Módulos com vários ambientes (hoje: Empresa, uma entrada por loja). */
+const workspaceModules = webModules.filter((m) => m.useWorkspaces);
+
+const isUnder = (m: WebModule, path: string) => path === `/${m.basePath}` || path.startsWith(`/${m.basePath}/`);
+
+function readEnv() {
+  try {
+    return localStorage.getItem(ENV_KEY) ?? PERSONAL;
+  } catch {
+    return PERSONAL;
+  }
 }
+
+function saveEnv(env: string) {
+  try {
+    localStorage.setItem(ENV_KEY, env);
+  } catch {
+    // sem armazenamento: só não lembra na próxima visita
+  }
+}
+
+const moduleGroup = (m: WebModule, title = m.title): NavGroup => ({
+  id: m.id,
+  title,
+  items: m.nav.map((n) => ({ to: `/${m.basePath}${n.to ? `/${n.to}` : ''}`, label: n.label, icon: n.icon, end: n.to === '' })),
+});
 
 const matches = (item: NavEntry, path: string) => path === item.to || (!item.end && path.startsWith(`${item.to}/`));
 const inGroup = (g: NavGroup, path: string) => g.items.some((i) => path === i.to || path.startsWith(`${i.to}/`));
@@ -121,16 +138,44 @@ function SidebarNav({ groups }: { groups: NavGroup[] }) {
   );
 }
 
+/** Seletor de ambiente: Pessoal | cada loja (com o papel da pessoa) | + Criar nova loja. */
+function EnvSwitcher(props: { value: string; spaces: { module: WebModule; items: Workspace[] }[]; onChange: (value: string) => void }) {
+  return (
+    <label className="mt-3 block">
+      <span className="mb-1 block text-[11px] font-semibold tracking-wider text-muted uppercase">Ambiente</span>
+      <select
+        value={props.value}
+        onChange={(e) => props.onChange(e.target.value)}
+        className="w-full rounded-lg border border-line-strong bg-card px-3 py-2 text-sm font-medium text-ink"
+      >
+        <option value={PERSONAL}>Pessoal</option>
+        {props.spaces.map(({ module, items }) => (
+          <optgroup key={module.id} label={module.workspaceGroup ?? module.title}>
+            {items.map((ws) => (
+              <option key={ws.id} value={`${module.id}:${ws.id}`}>
+                {ws.label}
+                {ws.hint ? ` · ${ws.hint}` : ''}
+              </option>
+            ))}
+            {module.newWorkspace && <option value={`new:${module.id}`}>{module.newWorkspace.label}</option>}
+          </optgroup>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 /** Conteúdo do menu lateral: igual no computador (fixo) e no celular (gaveta). */
 function Sidebar(props: {
   me: Me;
   household: HouseholdSummary;
   groups: NavGroup[];
+  switcher: ReactNode;
   onSwitchHousehold: (id: string) => void;
   onLogout: () => void;
   onClose?: () => void;
 }) {
-  const { me, household, groups, onSwitchHousehold, onLogout, onClose } = props;
+  const { me, household, groups, switcher, onSwitchHousehold, onLogout, onClose } = props;
   const config = usePublicConfig();
   return (
     <>
@@ -155,6 +200,7 @@ function Sidebar(props: {
           ) : (
             <div className="mt-1 truncate text-xs text-muted">{household.name}</div>
           )}
+          {switcher}
         </div>
         {onClose && (
           <button type="button" onClick={onClose} aria-label="Fechar menu" className="-mr-2 rounded-lg p-2 leading-none text-muted hover:bg-card-2 hover:text-ink">
@@ -181,10 +227,7 @@ export function Layout() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  const config = usePublicConfig();
   const me = useQuery({ queryKey: ['me'], queryFn: fetchMe, staleTime: 60_000 });
-  // Menu lateral do celular (gaveta). No computador o menu fica sempre visível.
-  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(
     () =>
@@ -201,26 +244,6 @@ export function Layout() {
       }),
     [qc, navigate],
   );
-
-  // Escolheu uma página: fecha a gaveta.
-  useEffect(() => {
-    setMenuOpen(false);
-  }, [location.pathname]);
-
-  // Gaveta aberta: trava a rolagem da página por trás e fecha com Esc.
-  useEffect(() => {
-    if (!menuOpen) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.body.style.overflow = previous;
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [menuOpen]);
 
   if (me.isLoading) return <Loading label="Abrindo…" />;
   if (me.isError) return <AuthShell title="Não foi possível carregar">Tente recarregar a página.</AuthShell>;
@@ -251,6 +274,57 @@ export function Layout() {
 
   if (data.twoFactorRequired && location.pathname !== '/seguranca') return <Navigate to="/seguranca" replace />;
 
+  return <AppShell me={data} household={household} onLogout={logout} />;
+}
+
+/** Moldura do app logado: menu (com ambientes), barra do celular e conteúdo. */
+function AppShell({ me, household, onLogout }: { me: Me; household: HouseholdSummary; onLogout: () => void }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const config = usePublicConfig();
+  const unlocked = !me.twoFactorRequired;
+  // Menu lateral do celular (gaveta). No computador o menu fica sempre visível.
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // Ambientes de cada módulo (ex.: as lojas). A lista de módulos é fixa, então a ordem dos hooks não muda.
+  const spaces = workspaceModules.map((module) => ({ module, items: module.useWorkspaces!(unlocked) }));
+
+  // Ambiente atual: o da página aberta; nas páginas da Conta (Família, Segurança), o último usado.
+  const routeEnv = workspaceModules.find((m) => isUnder(m, pathname))?.id ?? (personalModules.some((m) => isUnder(m, pathname)) ? PERSONAL : null);
+  const [lastEnv, setLastEnv] = useState(readEnv);
+  useEffect(() => {
+    if (routeEnv && routeEnv !== lastEnv) {
+      setLastEnv(routeEnv);
+      saveEnv(routeEnv);
+    }
+  }, [routeEnv, lastEnv]);
+  const env = routeEnv ?? lastEnv;
+  const envSpace = spaces.find((s) => s.module.id === env);
+  // Na página de criar ambiente (ex.: /loja/nova) nenhuma loja está aberta.
+  const creating = Boolean(envSpace?.module.newWorkspace && pathname === `/${envSpace.module.basePath}/${envSpace.module.newWorkspace.to}`);
+  const activeWorkspace = creating ? undefined : envSpace?.items.find((w) => w.active);
+
+  // Escolheu uma página: fecha a gaveta.
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
+  // Gaveta aberta: trava a rolagem da página por trás e fecha com Esc.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
   const switchHousehold = (id: string) => {
     setActiveHousehold(id);
     qc.resetQueries();
@@ -258,12 +332,49 @@ export function Layout() {
     navigate('/');
   };
 
-  const groups = navGroups(data);
-  const current = currentItem(groups, location.pathname);
-  const sidebarProps = { me: data, household, groups, onSwitchHousehold: switchHousehold, onLogout: logout };
+  const switchEnv = (value: string) => {
+    setMenuOpen(false);
+    if (value === PERSONAL) {
+      navigate(`/${personalModules[0]!.basePath}`);
+      return;
+    }
+    // Valores: "new:<módulo>" (criar ambiente) ou "<módulo>:<id do ambiente>".
+    const sep = value.indexOf(':');
+    const head = value.slice(0, sep);
+    const tail = value.slice(sep + 1);
+    if (head === 'new') {
+      const m = workspaceModules.find((x) => x.id === tail);
+      if (m?.newWorkspace) navigate(`/${m.basePath}/${m.newWorkspace.to}`);
+      return;
+    }
+    const space = spaces.find((s) => s.module.id === head);
+    const ws = space?.items.find((w) => w.id === tail);
+    if (!space || !ws) return;
+    ws.activate();
+    navigate(`/${space.module.basePath}`);
+  };
+
+  // Menu do ambiente atual + Conta. Com 2FA pendente, só a Segurança.
+  const groups: NavGroup[] = [];
+  if (unlocked) {
+    if (env === PERSONAL || !envSpace) groups.push(...personalModules.map((m) => moduleGroup(m)));
+    else if (activeWorkspace) groups.push(moduleGroup(envSpace.module, activeWorkspace.label));
+  }
+  groups.push({
+    id: 'conta',
+    title: 'Conta',
+    items: [...(unlocked ? [{ to: '/familia', label: 'Família', icon: '⌂' }] : []), { to: '/seguranca', label: 'Segurança', icon: '⚿' }],
+  });
+
+  const switcherValue =
+    env === PERSONAL || !envSpace ? PERSONAL : activeWorkspace ? `${envSpace.module.id}:${activeWorkspace.id}` : `new:${envSpace.module.id}`;
+  const switcher = unlocked && spaces.length > 0 ? <EnvSwitcher value={switcherValue} spaces={spaces} onChange={switchEnv} /> : null;
+  const envLabel = env === PERSONAL || !envSpace ? 'Pessoal' : (activeWorkspace?.label ?? envSpace.module.title);
+  const current = currentItem(groups, pathname);
+  const sidebarProps = { me, household, groups, switcher, onSwitchHousehold: switchHousehold, onLogout };
 
   return (
-    <SessionContext.Provider value={{ me: data, household }}>
+    <SessionContext.Provider value={{ me, household }}>
       <div className="min-h-screen bg-page">
         {/* Computador: menu lateral fixo. */}
         <aside className="hidden border-r border-line bg-side lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-60 lg:flex-col">
@@ -284,7 +395,7 @@ export function Layout() {
           </button>
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-semibold text-ink">{current?.label ?? config.data?.appName ?? 'Família'}</div>
-            <div className="truncate text-xs text-muted">{household.name}</div>
+            <div className="truncate text-xs text-muted">{envLabel}</div>
           </div>
           <span aria-hidden className="px-3 text-lg text-accent">
             ◈

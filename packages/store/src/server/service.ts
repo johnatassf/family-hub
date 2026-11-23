@@ -47,6 +47,19 @@ export async function createBusiness(db: D1Database, ctx: RequestCtx, name: stri
   return { id };
 }
 
+/**
+ * Exclui a loja e tudo dela (produtos, kits, clientes, vendas, recebimentos, estoque, boletos e acessos — por
+ * cascata no banco). Só a dona(o), digitando o nome da loja para confirmar. Não dá para desfazer.
+ */
+export async function deleteBusiness(db: D1Database, biz: BizCtx, householdId: string, confirmName: string) {
+  isBizOwner(biz);
+  const row = await db.prepare(`SELECT name FROM biz_businesses WHERE id = ?`).bind(biz.businessId).first<{ name: string }>();
+  if (!row) return fail(404, 'NOT_FOUND', 'Empresa não encontrada.');
+  if (confirmName.trim() !== row.name.trim()) fail(400, 'VALIDATION', 'Para confirmar, digite o nome da loja exatamente como aparece.');
+  await db.prepare(`DELETE FROM biz_businesses WHERE id = ?`).bind(biz.businessId).run();
+  await audit(db, { householdId, userId: biz.userId, action: 'store.business_deleted', target: biz.businessId, details: { name: row.name } });
+}
+
 export async function listMembers(db: D1Database, biz: BizCtx) {
   const { results } = await db
     .prepare(

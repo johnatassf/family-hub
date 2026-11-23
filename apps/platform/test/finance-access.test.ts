@@ -79,7 +79,9 @@ describe('visibilidade das contas', () => {
 
     const summary = await json(await api('/api/finance/summary', { session: bia }));
     expect(summary.total).toBe(2);
-    expect(summary.months).toEqual([{ month: '2026-10', expensesCents: 20000, incomeCents: 0, netCents: -20000 }]);
+    expect(summary.months).toEqual([
+      { month: '2026-10', expensesCents: 20000, cardCents: 20000, accountCents: 0, incomeCents: 0, netCents: -20000, thirdPartyCardCents: 0, thirdPartyAccountCents: 0 },
+    ]);
 
     const csv = await (await api('/api/finance/export.csv', { session: bia })).text();
     expect(csv).toContain('Compra em A2');

@@ -1,5 +1,5 @@
 // Contratos do módulo financeiro compartilhados entre Worker e React.
-import type { Frequency, ProjectionMonth, Purchase, RecurringSuggestion, Simulation, SimulationVerdict } from './planning';
+import type { BillSuggestion, Frequency, ProjectionMonth, Purchase, RecurringSuggestion, Simulation, SimulationVerdict } from './planning';
 
 export const DEFAULT_CATEGORIES = [
   'Casa',
@@ -11,9 +11,16 @@ export const DEFAULT_CATEGORIES = [
   'Assinaturas',
   'Compras pessoais',
   'Lazer',
+  'Terceiros',
   'Transferências',
   'Outros',
 ] as const;
+
+/**
+ * Contas que a família pagou e não são dela (ex.: a conta de um parente). Saem dos gastos da família na
+ * Visão geral e aparecem à parte; a fatura do cartão continua com o valor do banco.
+ */
+export const THIRD_PARTY_CATEGORY = 'Terceiros';
 
 export type Visibility = 'private' | 'family';
 export type Scope = 'all' | 'mine' | 'family';
@@ -80,17 +87,88 @@ export interface FinTransaction {
   cardLast4: string | null;
 }
 
+/** Forma de pagamento: separa os gastos da conta (Pix, boleto…) das faturas de cartão. */
+export type PaymentMethod = 'card' | 'pix' | 'transfer' | 'bill' | 'debit' | 'cash' | 'fees' | 'other';
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  card: 'Cartão de crédito',
+  pix: 'Pix',
+  transfer: 'Transferência (TED/DOC)',
+  bill: 'Boletos e contas',
+  debit: 'Débito',
+  cash: 'Saque',
+  fees: 'Tarifas e juros',
+  other: 'Outros',
+};
+
 export interface FinSummary {
-  months: { month: string; expensesCents: number; incomeCents: number; netCents: number }[];
+  /**
+   * Por mês: `cardCents` = cartões (compras − estornos; no mês da fatura ou da compra, conforme a família),
+   * `accountCents` = saídas das contas (Pix, boletos, débito…). `expensesCents` = soma dos dois;
+   * `incomeCents` = entradas nas contas (estorno de cartão abate o cartão, não conta como entrada).
+   * Pagamento de fatura e transferência entre contas da família ficam fora de tudo. A categoria Terceiros
+   * fica fora dos gastos e das entradas e aparece em `thirdPartyCardCents` / `thirdPartyAccountCents`.
+   */
+  months: {
+    month: string;
+    expensesCents: number;
+    cardCents: number;
+    accountCents: number;
+    incomeCents: number;
+    netCents: number;
+    thirdPartyCardCents: number;
+    thirdPartyAccountCents: number;
+  }[];
   categories: { category: string; totalCents: number }[];
   byPerson: { userId: string; name: string; expensesCents: number }[];
+  /** Saídas das contas no mês pedido, por forma de pagamento. */
+  byMethod: { method: PaymentMethod; totalCents: number }[];
   total: number;
   review: number;
+  /** Pix/transferências entre as próprias contas no período (lado da saída): fora dos totais, só para mostrar. */
+  movedBetweenAccountsCents: number;
+}
+
+/**
+ * Situação de uma fatura, como no app do banco. `unconfirmed` = venceu e o pagamento não apareceu no cartão
+ * (pode ter sido pago por fora do que a Pluggy mostra): o app avisa sem afirmar que está atrasada.
+ */
+export type BillStatus = 'paid' | 'unconfirmed' | 'closed' | 'open' | 'future';
+
+export interface CardBill {
+  /** Mês do vencimento. */
+  month: string;
+  status: BillStatus;
+  closingDate: string | null;
+  dueDate: string | null;
+  /** true quando as datas são estimadas (fatura ainda não fechou: repete o dia das faturas anteriores). */
+  estimatedDates: boolean;
+  /** Fechada: total informado pelo banco. Aberta/prevista: o que já entrou nela (compras − estornos). */
+  totalCents: number;
+}
+
+export interface CardBillsResponse {
+  months: string[];
+  cards: { accountId: string; name: string; ownerName: string; isMine: boolean; bills: CardBill[] }[];
 }
 
 export interface FinCategoriesResponse {
   categories: string[];
   rules: { id: number; pattern: string; category: string }[];
+}
+
+/** Colunas pelas quais a lista de transações ordena (no servidor, porque a lista é paginada). */
+export const TX_SORT_KEYS = ['date', 'description', 'account', 'spender', 'category', 'month', 'amount'] as const;
+export type TxSortKey = (typeof TX_SORT_KEYS)[number];
+
+/** Lançamentos parecidos com um que acabou de mudar de categoria (ex.: as outras parcelas da mesma compra). */
+export interface SimilarTxResponse {
+  /** Texto sugerido para uma regra que categoriza os próximos lançamentos iguais. */
+  pattern: string;
+  category: string;
+  /** Primeiro os de mesma descrição (`sameIds`), depois os do mesmo estabelecimento com outra descrição. */
+  transactions: FinTransaction[];
+  sameIds: string[];
 }
 
 export interface SyncResult {
@@ -144,6 +222,54 @@ export interface PlanEntry {
   startMonth: string;
   endMonth: string | null;
   visibility: Visibility;
+  /** 'average' = valor pela média das últimas contas (luz, água…); `amountCents` vira a estimativa sem histórico. */
+  amountMode: AmountMode;
+  /** Texto procurado na descrição das transações para achar os pagamentos. */
+  matchText: string | null;
+  avgMonths: number;
+  dueDay: number | null;
+}
+
+export type AmountMode = 'fixed' | 'average';
+
+/**
+ * Situação do gasto fixo no mês atual. `paid` = achou o pagamento nas contas; `waiting` = ainda não venceu
+ * (ou sem dia de vencimento); `not_found` = passou do vencimento e o pagamento não apareceu (pode ter sido pago
+ * por fora, ou o banco ainda não mandou); `unlinked` = sem texto de busca, o app não tem como saber;
+ * `not_this_month` = anual/única que não cai neste mês.
+ */
+export type FixedStatus = 'paid' | 'waiting' | 'not_found' | 'unlinked' | 'not_this_month';
+
+export interface FixedExpense extends PlanEntry {
+  /** Valor que entra nas contas: a média (se houver histórico e for pela média) ou o valor cadastrado. */
+  expectedCents: number;
+  averageCents: number | null;
+  /** Pagamentos encontrados por mês (mês da data do pagamento), do mais antigo ao atual. */
+  history: { month: string; cents: number }[];
+  paidThisMonthCents: number;
+  lastPaidDate: string | null;
+  status: FixedStatus;
+}
+
+export interface FixedExpensesResponse {
+  current: string;
+  items: FixedExpense[];
+  totals: {
+    /** Soma do previsto dos fixos que caem neste mês. */
+    monthCents: number;
+    paidCents: number;
+    /** Previsto − pago, por item (conta paga não entra; sem texto de busca entra inteira). */
+    pendingCents: number;
+    /** Quantos fixos do mês não têm texto de busca (o app não sabe se foram pagos). */
+    unlinked: number;
+  };
+}
+
+export interface FixedPreview {
+  months: { month: string; cents: number; count: number }[];
+  averageCents: number | null;
+  /** Últimos pagamentos encontrados, para conferir se o texto pegou a conta certa. */
+  samples: { date: string; description: string; amountCents: number; accountLabel: string }[];
 }
 
 /** Em que mês contam os lançamentos de cartão: no da fatura (como o app do banco) ou no da compra. */
@@ -187,4 +313,4 @@ export interface Goal {
   contributions: { id: string; amountCents: number; date: string; userName: string | null; mine: boolean }[];
 }
 
-export type { Frequency, ProjectionMonth, Purchase, RecurringSuggestion, Simulation, SimulationVerdict };
+export type { BillSuggestion, Frequency, ProjectionMonth, Purchase, RecurringSuggestion, Simulation, SimulationVerdict };

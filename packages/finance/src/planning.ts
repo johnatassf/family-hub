@@ -39,6 +39,7 @@ export interface InstallmentTx {
   referenceMonth: string;
   installment: string; // "Parcela n/N"
   purchaseDate: string | null;
+  category?: string;
 }
 
 export interface PlannedInstallment {
@@ -58,6 +59,7 @@ export interface Purchase {
   ownerUserId: string;
   ownerName: string;
   spenderName: string;
+  category?: string;
   installmentCents: number; // positivo
   totalInstallments: number;
   installments: PlannedInstallment[];
@@ -131,6 +133,7 @@ export function buildPurchases(rows: InstallmentTx[], current: string): Purchase
       ownerUserId: last.ownerUserId,
       ownerName: last.ownerName,
       spenderName: last.spenderName,
+      category: last.category,
       installmentCents: cents,
       totalInstallments: total,
       installments,
@@ -391,4 +394,129 @@ export function detectRecurring(txs: RecurringCandidateTx[], months: string[], m
     });
   }
   return out.sort((a, b) => b.amountCents - a.amountCents).slice(0, 15);
+}
+
+// ---------- Gastos fixos: média das contas e busca nas transações ----------
+
+/** Descrição só com letras maiúsculas sem acento, palavras de 2+ letras (ignora números, "*", "-"…). */
+export const matchNorm = (s: string) =>
+  s
+    .normalize('NFKD')
+    .replace(/\p{Mn}/gu, '')
+    .toUpperCase()
+    .replace(/[^A-Z]+/g, ' ')
+    .split(' ')
+    .filter((w) => w.length > 1)
+    .join(' ');
+
+const ENERGY = ['ENERGIA', 'ELEKTRO', 'ENEL', 'CPFL', 'PIRATININGA', 'NEOENERGIA', 'CEMIG', 'COPEL', 'CELESC', 'EQUATORIAL', 'ENERGISA', 'COELBA', 'CELPE', 'COSERN', 'ELETROPAULO', 'EDP', 'RGE', 'AMAZONAS ENERGIA'];
+const WATER = ['SABESP', 'SANEPAR', 'CEDAE', 'COPASA', 'EMBASA', 'CAGECE', 'COMPESA', 'CASAN', 'CORSAN', 'CAESB', 'SANEAGO', 'AGUAS', 'SANEAMENTO', 'SAAE', 'DAE'];
+const GAS = ['COMGAS', 'NATURGY', 'ULTRAGAZ', 'LIQUIGAS', 'SUPERGASBRAS', 'COPAGAZ', 'NACIONAL GAS'];
+const PHONE = ['VIVO', 'TELEFONICA', 'CLARO', 'TIM', 'ALGAR', 'SKY'];
+const CITY = ['MUNICIPIO', 'PREFEITURA', 'PREF MUN', 'IPTU'];
+
+/**
+ * Sinônimos: o extrato traz o nome de quem recebe ("Municipio De Mongagua", "Neoenergia Elektro"), não o que a
+ * conta é. Digitar "prefeitura" ou "luz" também procura esses nomes.
+ */
+const MATCH_ALIASES: Record<string, string[]> = {
+  PREFEITURA: CITY,
+  IPTU: CITY,
+  MUNICIPIO: CITY,
+  LUZ: ENERGY,
+  ENERGIA: ENERGY,
+  AGUA: WATER,
+  GAS: GAS,
+  TELEFONE: PHONE,
+  CELULAR: PHONE,
+  INTERNET: PHONE,
+};
+
+/**
+ * O que procurar para um texto digitado (já normalizado). Palavra-chave ("luz", "gás") vira só os nomes das
+ * empresas: a palavra sozinha pegaria "Bolaria Luz" ou "GASOLINA".
+ */
+export function matchAlternatives(matchText: string): string[] {
+  const m = matchNorm(matchText);
+  return m ? (MATCH_ALIASES[m] ?? [m]) : [];
+}
+
+/**
+ * O texto (ou um sinônimo) aparece na descrição a partir do começo de uma palavra ("enel" acha "PAG*ENEL SP",
+ * não "PANELENEL").
+ */
+export function matchesText(description: string, matchText: string): boolean {
+  const d = ` ${matchNorm(description)} `;
+  return matchAlternatives(matchText).some((m) => d.includes(` ${m}`));
+}
+
+/**
+ * Média mensal das contas nos `avgMonths` meses fechados antes de `current`. Começa a contar no primeiro mês
+ * em que a conta aparece (conexão nova não puxa a média para baixo) e divide pelos meses desde então: conta
+ * paga com atraso (duas num mês, nenhuma no outro) não distorce. null = nenhum pagamento no período.
+ */
+export function averageBill(perMonth: Map<string, number>, current: string, avgMonths: number): number | null {
+  const window = monthRange(addMonths(current, -avgMonths), avgMonths);
+  const first = window.findIndex((m) => (perMonth.get(m) ?? 0) > 0);
+  if (first < 0) return null;
+  const used = window.slice(first);
+  return Math.round(used.reduce((a, m) => a + (perMonth.get(m) ?? 0), 0) / used.length);
+}
+
+export interface BillSuggestion {
+  name: string;
+  /** Texto para achar a conta nas transações. */
+  matchText: string;
+  averageCents: number;
+  /** Valor muda de um mês para outro (> 15%): melhor usar a média. */
+  variable: boolean;
+  monthsSeen: number;
+  dayOfMonth: number;
+}
+
+/**
+ * Contas que voltam todo mês (luz, água, internet, aluguel…), mesmo com valor variando. Diferente de
+ * `detectRecurring`, aceita variação. Para não confundir com gasto do dia a dia:
+ * - no máximo ~1 lançamento por mês (tira mercado, iFood);
+ * - apareceu num dos 2 últimos meses (tira assinatura cancelada);
+ * - valor que varia precisa de 4+ meses (ou os 3 últimos seguidos) e o maior ≤ 3× o menor
+ *   (tira o restaurante de vez em quando).
+ * `months` em ordem, do mais antigo ao mais recente.
+ */
+export function detectBills(txs: RecurringCandidateTx[], months: string[], minMonths = 3): BillSuggestion[] {
+  const set = new Set(months);
+  const groups = new Map<string, { perMonth: Map<string, number>; count: number; days: number[] }>();
+  for (const t of txs) {
+    if (!set.has(t.referenceMonth) || t.amountCents >= 0) continue;
+    const key = recurringKey(t.description);
+    if (!key) continue;
+    const g = groups.get(key) ?? { perMonth: new Map<string, number>(), count: 0, days: [] as number[] };
+    g.perMonth.set(t.referenceMonth, (g.perMonth.get(t.referenceMonth) ?? 0) - t.amountCents);
+    g.count++;
+    g.days.push(Number(t.date.slice(8, 10)));
+    groups.set(key, g);
+  }
+  const out: BillSuggestion[] = [];
+  for (const [key, g] of groups) {
+    const n = g.perMonth.size;
+    if (n < minMonths || g.count > n * 1.5) continue;
+    if (!months.slice(-2).some((m) => g.perMonth.has(m))) continue;
+    const values = [...g.perMonth.values()].sort((a, b) => a - b);
+    const median = values[Math.floor(values.length / 2)]!;
+    const variable = (values.at(-1)! - values[0]!) / median > 0.15;
+    if (variable) {
+      const lastThree = months.slice(-3).every((m) => g.perMonth.has(m));
+      if ((n < 4 && !lastThree) || values.at(-1)! > values[0]! * 3) continue;
+    }
+    const days = [...g.days].sort((a, b) => a - b);
+    out.push({
+      name: key.charAt(0) + key.slice(1).toLowerCase(),
+      matchText: key,
+      averageCents: Math.round(values.reduce((a, v) => a + v, 0) / n),
+      variable,
+      monthsSeen: n,
+      dayOfMonth: days[Math.floor(days.length / 2)]!,
+    });
+  }
+  return out.sort((a, b) => b.averageCents - a.averageCents).slice(0, 20);
 }

@@ -1,5 +1,10 @@
 import { apiFetch } from '@familia/ui';
 import type {
+  AmountMode,
+  BillSuggestion,
+  CardBillsResponse,
+  FixedExpensesResponse,
+  FixedPreview,
   FinAccount,
   FinBill,
   FinCategoriesResponse,
@@ -13,6 +18,7 @@ import type {
   PlanSettings,
   ProjectionResponse,
   RecurringSuggestion,
+  SimilarTxResponse,
   SyncResult,
   Visibility,
 } from '../shared';
@@ -29,8 +35,12 @@ export interface TxPatch {
 
 export const financeApi = {
   summary: (q: string) => apiFetch<FinSummary>(`${base}/summary?${q}`),
+  cardBills: (q: string) => apiFetch<CardBillsResponse>(`${base}/cards/bills?${q}`),
   transactions: (q: string) => apiFetch<FinTransaction[]>(`${base}/transactions?${q}`),
   editTransaction: (id: string, patch: TxPatch) => apiFetch(`${base}/transactions/${enc(id)}`, { method: 'PATCH', body: patch }),
+  similar: (id: string) => apiFetch<SimilarTxResponse>(`${base}/transactions/${enc(id)}/similar`),
+  categorize: (ids: string[], category: string) =>
+    apiFetch<{ updated: number }>(`${base}/transactions/categorize`, { method: 'POST', body: { ids, category } }),
   accounts: () => apiFetch<FinAccount[]>(`${base}/accounts`),
   updateAccount: (id: string, patch: { visibility?: Visibility; nickname?: string | null }) =>
     apiFetch(`${base}/accounts/${enc(id)}`, { method: 'PATCH', body: patch }),
@@ -41,7 +51,8 @@ export const financeApi = {
   syncItem: (id: string, full = false) => apiFetch<SyncResult>(`${base}/items/${enc(id)}/sync${full ? '?full=1' : ''}`, { method: 'POST' }),
   syncAll: () => apiFetch<SyncResult[]>(`${base}/sync`, { method: 'POST' }),
   categories: () => apiFetch<FinCategoriesResponse>(`${base}/categories`),
-  addCategory: (name: string) => apiFetch(`${base}/categories`, { method: 'POST', body: { name } }),
+  /** Devolve o nome que ficou valendo (o existente, se já havia um igual sem contar acentos e maiúsculas). */
+  addCategory: (name: string) => apiFetch<{ name: string; created: boolean }>(`${base}/categories`, { method: 'POST', body: { name } }),
   addRule: (pattern: string, category: string) => apiFetch(`${base}/rules`, { method: 'POST', body: { pattern, category } }),
   deleteRule: (id: number) => apiFetch(`${base}/rules/${id}`, { method: 'DELETE' }),
   installments: (q: string) => apiFetch<InstallmentsResponse>(`${base}/installments?${q}`),
@@ -51,6 +62,10 @@ export const financeApi = {
   updateEntry: (id: string, e: Partial<EntryInput>) => apiFetch(`${base}/plan/entries/${enc(id)}`, { method: 'PATCH', body: e }),
   deleteEntry: (id: string) => apiFetch(`${base}/plan/entries/${enc(id)}`, { method: 'DELETE' }),
   suggestions: () => apiFetch<RecurringSuggestion[]>(`${base}/plan/suggestions`),
+  fixed: () => apiFetch<FixedExpensesResponse>(`${base}/plan/fixed`),
+  fixedPreview: (match: string, avgMonths: number) =>
+    apiFetch<FixedPreview>(`${base}/plan/fixed/preview?${new URLSearchParams({ match, avgMonths: String(avgMonths) })}`),
+  fixedSuggestions: () => apiFetch<BillSuggestion[]>(`${base}/plan/fixed/suggestions`),
   settings: () => apiFetch<PlanSettings>(`${base}/plan/settings`),
   updateSettings: (s: Partial<PlanSettings>) => apiFetch(`${base}/plan/settings`, { method: 'PATCH', body: s }),
   projection: (q: string) => apiFetch<ProjectionResponse>(`${base}/plan/projection?${q}`),
@@ -81,6 +96,10 @@ export interface EntryInput {
   startMonth: string;
   endMonth?: string | null;
   visibility: Visibility;
+  amountMode?: AmountMode;
+  matchText?: string | null;
+  avgMonths?: number;
+  dueDay?: number | null;
 }
 
 export interface GoalInput {
