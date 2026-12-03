@@ -99,10 +99,10 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
 
 type Tone = 'info' | 'error' | 'success' | 'warn';
 const toneClass: Record<Tone, string> = {
-  info: 'border-sky-400/30 bg-sky-400/10 text-sky-100',
-  error: 'border-danger/40 bg-danger/10 text-red-100',
-  success: 'border-accent/40 bg-accent/10 text-emerald-100',
-  warn: 'border-warn/40 bg-warn/10 text-amber-100',
+  info: 'border-info/30 bg-info/10 text-info-ink',
+  error: 'border-danger/40 bg-danger/10 text-danger-ink',
+  success: 'border-positive/40 bg-positive/10 text-success-ink',
+  warn: 'border-warn/40 bg-warn/10 text-warn-ink',
 };
 const toneIcon: Record<Tone, string> = { info: 'ℹ', error: '⚠', success: '✓', warn: '!' };
 
@@ -124,8 +124,8 @@ export function Pill({ children, tone = 'neutral' }: { children: ReactNode; tone
   const cls = {
     neutral: 'bg-line text-ink-2',
     accent: 'bg-accent-soft text-accent',
-    warn: 'bg-warn/15 text-amber-200',
-    danger: 'bg-danger/15 text-red-200',
+    warn: 'bg-warn/15 text-warn-ink',
+    danger: 'bg-danger/15 text-danger-ink',
   }[tone];
   return <span className={cx('inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap', cls)}>{children}</span>;
 }

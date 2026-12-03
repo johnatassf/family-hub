@@ -1,9 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { Button, Card, Empty, Field, Input, Notice, PageHeader, Pill, Select, centsToInput, cx, errorMessage, formatDate, parseBRL, whatsappLink } from '@familia/ui';
 import { KIND_LABEL, PAYMENT_LABEL, PAYMENT_METHODS, type PaymentMethod, type Product, formatBRL } from '../../shared';
 import { addDays, todayBR } from '../api';
+import { BrandDot } from '../brands';
 import { useBiz } from '../context';
+import { Chips } from '../menu';
 
 interface CartLine {
   key: string;
@@ -23,10 +26,15 @@ export function Pos() {
   const products = useQuery({ queryKey: [...key, 'products'], queryFn: api.products });
   const customers = useQuery({ queryKey: [...key, 'customers'], queryFn: api.customers });
 
+  const [params] = useSearchParams();
   const [search, setSearch] = useState('');
+  const [brand, setBrand] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [discount, setDiscount] = useState('');
-  const [customerId, setCustomerId] = useState('');
+  // Vindo da ficha do cliente (/loja/vender?cliente=…), a venda já abre com a cliente escolhida.
+  const [customerId, setCustomerId] = useState(params.get('cliente') ?? '');
+  // Celular: o carrinho fica numa folha que sobe da barra "Cobrar". No computador fica sempre ao lado.
+  const [sheet, setSheet] = useState(false);
   const [method, setMethod] = useState<PaymentMethod>('pix');
   const [date, setDate] = useState(todayBR());
   const [dueDate, setDueDate] = useState(addDays(todayBR(), 30));
@@ -35,11 +43,15 @@ export function Pos() {
   const [done, setDone] = useState<{ id: string; totalCents: number; receipt: string; phone: string | null } | null>(null);
 
   const sellable = (products.data ?? []).filter((p) => p.active && p.kind !== 'supply');
+  const brands = useMemo(() => [...new Set(sellable.map((p) => p.brand).filter((b): b is string => Boolean(b)))].sort(), [sellable]);
   const results = useMemo(() => {
     const q = fold(search.trim());
-    const list = q ? sellable.filter((p) => fold(`${p.name} ${p.brand ?? ''} ${p.sku ?? ''}`).includes(q)) : sellable;
+    let list = brand ? sellable.filter((p) => p.brand === brand) : sellable;
+    if (q) list = list.filter((p) => fold(`${p.name} ${p.brand ?? ''} ${p.sku ?? ''}`).includes(q));
+    // Sem busca, os mais vendidos dos últimos 30 dias aparecem primeiro.
+    else list = [...list].sort((a, b) => (b.soldLast30 ?? 0) - (a.soldLast30 ?? 0));
     return list.slice(0, 30);
-  }, [search, sellable]);
+  }, [search, sellable, brand]);
 
   const add = (p: Product) =>
     setCart((c) => {
@@ -47,6 +59,10 @@ export function Pos() {
       if (existing) return c.map((l) => (l === existing ? { ...l, qty: l.qty + 1 } : l));
       return [...c, { key: p.id, productId: p.id, description: p.name, qty: 1, unitPriceCents: p.priceCents ?? 0, available: p.kind === 'kit' ? (p.buildable ?? null) : p.stockQty }];
     });
+  const removeOne = (productId: string) =>
+    setCart((c) => c.flatMap((l) => (l.productId !== productId ? [l] : l.qty > 1 ? [{ ...l, qty: l.qty - 1 }] : [])));
+  const inCart = (productId: string) => cart.find((l) => l.productId === productId)?.qty ?? 0;
+  const count = cart.reduce((a, l) => a + l.qty, 0);
   const update = (k: string, patch: Partial<CartLine>) => setCart((c) => c.map((l) => (l.key === k ? { ...l, ...patch } : l)));
 
   const subtotal = cart.reduce((a, l) => a + l.qty * l.unitPriceCents, 0);
@@ -91,6 +107,8 @@ export function Pos() {
       setDiscount('');
       setCustomerId('');
       setMethod('pix');
+      setSheet(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       qc.invalidateQueries({ queryKey: key });
     },
   });
@@ -99,28 +117,49 @@ export function Pos() {
 
   return (
     <>
-      <PageHeader eyebrow={business.name} title="Vender" description="Escolha produtos ou kits, ajuste quantidade e preço, e finalize. Fiado fica em “A receber”." />
+      <PageHeader eyebrow={business.name} title="Nova venda" description="Toque nos produtos, depois em “Cobrar”. Fiado fica em “A receber”." />
       {done && (
         <Notice tone="success" onClose={() => setDone(null)}>
-          Venda de <b>{formatBRL(done.totalCents)}</b> registrada.{' '}
-          <button className="underline" onClick={() => navigator.clipboard?.writeText(done.receipt)}>
-            Copiar recibo
-          </button>
-          {whatsappLink(done.phone, done.receipt) && (
-            <>
-              {' · '}
-              <a className="underline" href={whatsappLink(done.phone, done.receipt)!} target="_blank" rel="noreferrer">
-                Enviar no WhatsApp
+          <b>Venda de {formatBRL(done.totalCents)} registrada.</b> O estoque já foi baixado.
+          <span className="mt-2 flex flex-wrap gap-2">
+            {whatsappLink(done.phone, done.receipt) && (
+              <a className="rounded-lg bg-positive px-3 py-1.5 text-xs font-semibold text-page" href={whatsappLink(done.phone, done.receipt)!} target="_blank" rel="noreferrer">
+                Mandar recibo no WhatsApp
               </a>
-            </>
-          )}
+            )}
+            <button type="button" className="rounded-lg border border-current/30 px-3 py-1.5 text-xs font-semibold" onClick={() => navigator.clipboard?.writeText(done.receipt)}>
+              Copiar recibo
+            </button>
+          </span>
         </Notice>
       )}
       {finish.isError && <Notice tone="error">{errorMessage(finish.error)}</Notice>}
 
       <div className="grid gap-5 xl:grid-cols-[1fr_28rem]">
         <Card title="Produtos e kits" actions={<Button size="sm" variant="outline" onClick={() => setLoose({ description: '', price: '' })}>+ Item avulso</Button>}>
-          <Input placeholder="Buscar por nome, marca ou código…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar produto" autoFocus />
+          <Input type="search" className="min-h-11 w-full" placeholder="Buscar por nome, marca ou código…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar produto" />
+          {brands.length > 1 && (
+            <div className="mt-3">
+              <Chips<string>
+                label="Marca"
+                value={brand}
+                onChange={setBrand}
+                options={[
+                  { value: '', label: 'Todas' },
+                  ...brands.map((b) => ({
+                    value: b,
+                    label: (
+                      <>
+                        <BrandDot brand={b} />
+                        {b}
+                      </>
+                    ),
+                  })),
+                ]}
+              />
+            </div>
+          )}
+          {!search && <p className="mt-3 text-xs text-muted">Os mais vendidos dos últimos 30 dias aparecem primeiro.</p>}
           {loose && (
             <form
               className="mt-3 flex flex-wrap items-end gap-2 rounded-lg border border-line p-3"
@@ -151,21 +190,39 @@ export function Pos() {
           <ul className="mt-4 grid gap-2 sm:grid-cols-2">
             {results.map((p) => {
               const avail = p.kind === 'kit' ? (p.buildable ?? null) : p.stockQty;
+              const qty = inCart(p.id);
               return (
-                <li key={p.id}>
-                  <button
-                    onClick={() => add(p)}
-                    className="flex w-full items-center justify-between gap-3 rounded-lg border border-line bg-card-2/40 px-3 py-2.5 text-left text-sm transition hover:border-accent"
-                  >
-                    <span className="min-w-0">
-                      <span className="block truncate text-ink">{p.name}</span>
-                      <span className="text-xs text-muted">
-                        {p.kind === 'kit' ? KIND_LABEL.kit : (p.brand ?? 'Sem marca')}
-                        {avail !== null && <> · {p.kind === 'kit' ? `dá p/ montar ${avail}` : `estoque ${avail}`}</>}
+                <li key={p.id} className={cx('flex items-stretch overflow-hidden rounded-xl border transition', qty ? 'border-accent bg-accent-soft/40' : 'border-line bg-card hover:border-accent')}>
+                  <button onClick={() => add(p)} className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2.5 text-left text-sm" aria-label={`Adicionar ${p.name}`}>
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <BrandDot brand={p.brand} />
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium text-ink">{p.name}</span>
+                        <span className={cx('text-xs', avail !== null && avail <= 0 ? 'text-warn' : 'text-muted')}>
+                          {p.kind === 'kit' ? KIND_LABEL.kit : (p.brand ?? 'Sem marca')}
+                          {avail !== null && <> · {p.kind === 'kit' ? `dá p/ montar ${avail}` : `estoque ${avail}`}</>}
+                        </span>
                       </span>
                     </span>
                     <span className="font-semibold whitespace-nowrap text-ink tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</span>
                   </button>
+                  {qty > 0 ? (
+                    <span className="flex items-center bg-accent text-accent-ink">
+                      <button type="button" onClick={() => removeOne(p.id)} aria-label={`Tirar um ${p.name}`} className="h-full w-9 text-lg">
+                        −
+                      </button>
+                      <span className="min-w-5 text-center text-sm font-bold tabular-nums" aria-label={`${qty} na venda`}>
+                        {qty}
+                      </span>
+                      <button type="button" onClick={() => add(p)} aria-label={`Pôr mais um ${p.name}`} className="h-full w-9 text-lg">
+                        +
+                      </button>
+                    </span>
+                  ) : (
+                    <span aria-hidden className="flex w-11 items-center justify-center text-xl font-semibold text-accent">
+                      +
+                    </span>
+                  )}
                 </li>
               );
             })}
@@ -173,7 +230,25 @@ export function Pos() {
           {!results.length && <Empty>{sellable.length ? 'Nada encontrado.' : 'Cadastre produtos em “Produtos e kits”, ou use “Item avulso”.'}</Empty>}
         </Card>
 
-        <Card title="Venda">
+        {/* Celular: folha que sobe da barra "Cobrar". Computador (xl): coluna fixa ao lado dos produtos. */}
+        <div className={cx(sheet ? 'fixed inset-0 z-50 flex flex-col justify-end xl:static xl:z-auto xl:block' : 'hidden xl:block')}>
+          {sheet && <button type="button" aria-label="Fechar carrinho" onClick={() => setSheet(false)} className="absolute inset-0 bg-black/40 xl:hidden" />}
+          <div
+            role={sheet ? 'dialog' : undefined}
+            aria-label={sheet ? 'Cobrar' : undefined}
+            className={cx(sheet && 'relative max-h-[92vh] overflow-y-auto rounded-t-3xl shadow-2xl xl:max-h-none xl:overflow-visible xl:rounded-none xl:shadow-none')}
+          >
+        <Card
+          title="Venda"
+          className={cx(sheet && 'rounded-b-none xl:rounded-b-2xl')}
+          actions={
+            sheet ? (
+              <button type="button" onClick={() => setSheet(false)} className="rounded-lg px-2 py-1 text-sm font-semibold text-muted hover:text-ink xl:hidden">
+                Continuar escolhendo
+              </button>
+            ) : undefined
+          }
+        >
           {cart.length ? (
             <ul className="mb-4 grid gap-2">
               {cart.map((l) => {
@@ -294,7 +369,29 @@ export function Pos() {
             {method === 'fiado' && customer && <Pill tone="warn">{customer.name} ficará devendo {formatBRL(total + customer.balanceCents)} no total</Pill>}
           </div>
         </Card>
+          </div>
+        </div>
       </div>
+
+      {/* Celular: barra fixa com o total; abre o carrinho para escolher cliente, desconto e pagamento. */}
+      {!sheet && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-side px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] xl:hidden">
+          {count > 0 ? (
+            <button
+              type="button"
+              onClick={() => setSheet(true)}
+              className="flex min-h-14 w-full items-center justify-between rounded-2xl bg-accent px-5 text-accent-ink shadow-lg shadow-accent/25"
+            >
+              <span className="text-sm font-medium">
+                {count} {count === 1 ? 'item' : 'itens'}
+              </span>
+              <span className="text-base font-bold">Cobrar {formatBRL(total)}</span>
+            </button>
+          ) : (
+            <p className="flex min-h-14 items-center justify-center text-sm text-muted">Toque num produto para pôr na venda</p>
+          )}
+        </div>
+      )}
     </>
   );
 }

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { type FormEvent, Fragment, useState } from 'react';
+import { type FormEvent, Fragment, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import {
   Button,
   Card,
@@ -249,7 +250,13 @@ export function Products() {
   const { api, key, canWrite, business } = useBiz();
   const products = useQuery({ queryKey: [...key, 'products'], queryFn: api.products });
   const [tab, setTab] = useState<ProductKind>('product');
-  const [creating, setCreating] = useState(false);
+  // ➕ Novo produto (menu do celular) abre direto no cadastro: /loja/produtos?novo=1
+  const [params] = useSearchParams();
+  const wantsNew = params.get('novo') === '1' && canWrite;
+  const [creating, setCreating] = useState(wantsNew);
+  useEffect(() => {
+    if (wantsNew) setCreating(true);
+  }, [wantsNew, params]);
   const [editing, setEditing] = useState<string | null>(null);
   const [stocking, setStocking] = useState<string | null>(null);
   const [search, setSearch] = useState('');

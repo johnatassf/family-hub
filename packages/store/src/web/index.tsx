@@ -1,39 +1,53 @@
+import { Navigate } from 'react-router';
 import type { WebModule } from '@familia/ui';
 import { useStoreWorkspaces } from './active';
 import { NewBusiness, StoreGate } from './context';
+import { StoreFrame } from './frame';
 
-/** Empresa · Loja de presentes. Páginas sob demanda; o portão carrega a empresa ativa. */
+/**
+ * Loja (revenda multimarcas). Páginas sob demanda; o portão carrega a loja ativa.
+ * Celular: menu inferior (Início · Clientes · ➕ · Vendas · Mais). Computador: este menu lateral.
+ * Nenhuma rota antiga some: /loja/acesso leva para Configurações.
+ */
 export const storeWebModule: WebModule = {
   id: 'store',
-  title: 'Empresa · Loja de presentes',
+  title: 'Loja',
   basePath: 'loja',
   nav: [
-    { to: '', label: 'Painel da loja', icon: '▦' },
-    { to: 'vender', label: 'Vender', icon: '＋' },
+    { to: '', label: 'Início', icon: '⌂' },
+    { to: 'clientes', label: 'Clientes', icon: '☺' },
+    { to: 'vender', label: 'Nova venda', icon: '＋' },
     { to: 'vendas', label: 'Vendas', icon: '≡' },
     { to: 'receber', label: 'A receber (fiado)', icon: '⇣' },
-    { to: 'clientes', label: 'Clientes', icon: '☺' },
     { to: 'produtos', label: 'Produtos e kits', icon: '⬚' },
     { to: 'boletos', label: 'Boletos', icon: '⇡' },
-    { to: 'acesso', label: 'Acesso', icon: '⚿' },
+    { to: 'config', label: 'Configurações', icon: '⚙' },
   ],
   // Cada loja da pessoa é um ambiente no seletor do menu (Pessoal | Loja A | Loja B | + nova).
   useWorkspaces: useStoreWorkspaces,
   workspaceGroup: 'Empresas',
   newWorkspace: { label: '+ Criar nova loja', to: 'nova' },
   routes: [
-    { path: 'nova', element: <NewBusiness /> },
     {
-      element: <StoreGate />,
+      element: <StoreFrame />,
       children: [
-        { index: true, lazy: async () => ({ Component: (await import('./pages/Dashboard')).Dashboard }) },
-        { path: 'vender', lazy: async () => ({ Component: (await import('./pages/Pos')).Pos }) },
-        { path: 'vendas', lazy: async () => ({ Component: (await import('./pages/Sales')).Sales }) },
-        { path: 'receber', lazy: async () => ({ Component: (await import('./pages/Receivables')).Receivables }) },
-        { path: 'clientes', lazy: async () => ({ Component: (await import('./pages/Customers')).Customers }) },
-        { path: 'produtos', lazy: async () => ({ Component: (await import('./pages/Products')).Products }) },
-        { path: 'boletos', lazy: async () => ({ Component: (await import('./pages/Payables')).Payables }) },
-        { path: 'acesso', lazy: async () => ({ Component: (await import('./pages/Access')).Access }) },
+        { path: 'nova', element: <NewBusiness /> },
+        {
+          element: <StoreGate />,
+          children: [
+            { index: true, lazy: async () => ({ Component: (await import('./pages/Dashboard')).Dashboard }) },
+            { path: 'vender', lazy: async () => ({ Component: (await import('./pages/Pos')).Pos }) },
+            { path: 'vendas', lazy: async () => ({ Component: (await import('./pages/Sales')).Sales }) },
+            { path: 'receber', lazy: async () => ({ Component: (await import('./pages/Receivables')).Receivables }) },
+            { path: 'clientes', lazy: async () => ({ Component: (await import('./pages/Customers')).Customers }) },
+            { path: 'clientes/:cid', lazy: async () => ({ Component: (await import('./pages/Customers')).Customers }) },
+            { path: 'produtos', lazy: async () => ({ Component: (await import('./pages/Products')).Products }) },
+            { path: 'boletos', lazy: async () => ({ Component: (await import('./pages/Payables')).Payables }) },
+            { path: 'mais', lazy: async () => ({ Component: (await import('./pages/More')).More }) },
+            { path: 'config', lazy: async () => ({ Component: (await import('./pages/Config')).Config }) },
+            { path: 'acesso', element: <Navigate to="/loja/config" replace /> },
+          ],
+        },
       ],
     },
   ],

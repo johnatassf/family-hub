@@ -53,7 +53,8 @@ function DeleteBusinessCard() {
   );
 }
 
-export function Access() {
+/** Quem tem acesso à loja. Dentro de Configurações vem sem cabeçalho próprio (`embedded`). */
+export function Access({ embedded = false }: { embedded?: boolean }) {
   const { api, key, business } = useBiz();
   const qc = useQueryClient();
   const owner = business.role === 'owner';
@@ -68,7 +69,12 @@ export function Access() {
 
   return (
     <>
-      <PageHeader eyebrow={business.name} title="Acesso à loja" description="Os dados da loja são privados. Só as pessoas abaixo veem; a família não vê por padrão." />
+      {embedded ? (
+        <h2 className="mt-8 mb-1 text-lg font-bold text-ink">Acesso à loja</h2>
+      ) : (
+        <PageHeader eyebrow={business.name} title="Acesso à loja" />
+      )}
+      <p className="mb-4 text-sm text-muted">Os dados da loja são privados. Só as pessoas abaixo veem; a família não vê por padrão.</p>
       {(members.isError || add.isError || remove.isError) && <Notice tone="error">{errorMessage(members.error ?? add.error ?? remove.error)}</Notice>}
       <Card title="Quem tem acesso" className="mb-5">
         {members.isLoading ? (

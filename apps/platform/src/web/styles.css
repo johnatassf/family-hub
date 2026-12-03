@@ -21,10 +21,68 @@
   --color-positive: #78dda9;
   --color-danger: #f5a9a9;
   --color-warn: #fab219;
+  --color-info: #38bdf8;
+  /* Texto dos avisos e etiquetas, sobre o fundo tingido do próprio tom. */
+  --color-info-ink: #e0f2fe;
+  --color-danger-ink: #fee2e2;
+  --color-success-ink: #d1fae5;
+  --color-warn-ink: #fef3c7;
 }
 
 :root {
   color-scheme: dark;
+}
+
+/*
+ * Loja: tema claro (padrão) e escuro opcional, em tons de rosa e terra (setor de beleza).
+ * A loja liga o tema em <html data-theme="…"> só enquanto está aberta; as finanças continuam no tema acima.
+ */
+:root[data-theme='loja-claro'] {
+  color-scheme: light;
+  --color-page: #fbf8f6;
+  --color-side: #ffffff;
+  --color-card: #ffffff;
+  --color-card-2: #f6f1ef;
+  --color-line: #eee7e3;
+  --color-line-strong: #e2d7d3;
+  --color-ink: #2b2626;
+  --color-ink-2: #5e5552;
+  --color-muted: #6b605d;
+  --color-accent: #b4566c;
+  --color-accent-ink: #ffffff;
+  --color-accent-soft: #f6e4e8;
+  --color-positive: #2f6344;
+  --color-danger: #b3261e;
+  --color-warn: #8a5300;
+  --color-info: #1e5a8a;
+  --color-info-ink: #1e4e79;
+  --color-danger-ink: #9b1c15;
+  --color-success-ink: #2f6344;
+  --color-warn-ink: #7a4800;
+}
+
+:root[data-theme='loja-escuro'] {
+  color-scheme: dark;
+  --color-page: #1c1718;
+  --color-side: #231d1e;
+  --color-card: #272122;
+  --color-card-2: #30292a;
+  --color-line: #3b3233;
+  --color-line-strong: #4b4041;
+  --color-ink: #f3ecea;
+  --color-ink-2: #d2c6c3;
+  --color-muted: #ab9e9b;
+  --color-accent: #e48aa0;
+  --color-accent-ink: #2b1219;
+  --color-accent-soft: #46272f;
+  --color-positive: #8fd4a8;
+  --color-danger: #f4a6a0;
+  --color-warn: #f0c060;
+  --color-info: #8cc4f0;
+  --color-info-ink: #d3e8fa;
+  --color-danger-ink: #fbd5d1;
+  --color-success-ink: #cdebd6;
+  --color-warn-ink: #f7e3b5;
 }
 
 body {
@@ -35,6 +93,7 @@ body {
 }
 
 input[type='month'],
+input[type='date'],
 input[type='checkbox'] {
   accent-color: var(--color-accent);
 }

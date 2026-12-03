@@ -5,6 +5,7 @@ import { Button, Card, Field, Input, Loading, Notice, PageHeader, errorMessage, 
 import type { Business } from '../shared';
 import { businessesQuery, pickBusiness, setActiveBusinessId, useActiveBusinessId } from './active';
 import { type StoreApi, createBusiness, storeApi } from './api';
+import { BottomNav } from './frame';
 
 interface BizValue {
   business: Business;
@@ -89,7 +90,11 @@ export function StoreGate() {
   if (!value) return <Setup />;
   return (
     <BizContext.Provider value={value}>
-      <Outlet />
+      {/* Espaço para o menu inferior do celular não cobrir o fim da página. */}
+      <div className="pb-24 lg:pb-0">
+        <Outlet />
+      </div>
+      <BottomNav canWrite={value.canWrite} />
     </BizContext.Provider>
   );
 }
