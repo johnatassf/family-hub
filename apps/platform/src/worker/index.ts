@@ -17,10 +17,10 @@ import {
   withAuth,
 } from '@familia/core';
 import { type FinanceEnv, financeModule } from '@familia/finance/server';
-import { storeModule } from '@familia/store/server';
+import { type StoreBindings, storeModule } from '@familia/store/server';
 
 /** Bindings do Worker: núcleo + todos os módulos. */
-export type Env = FinanceEnv;
+export type Env = FinanceEnv & StoreBindings;
 
 /**
  * Contrato de um módulo do servidor. Cada módulo tipa o próprio contexto do Hono por dentro

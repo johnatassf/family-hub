@@ -8,6 +8,7 @@ import { addDays, todayBR } from '../api';
 import { useBiz } from '../context';
 import { Chips, type MenuAction, RowMenu } from '../menu';
 import { Modal } from '../modal';
+import { useCycles } from '../period';
 
 const STATUS_RANK = { open: 0, paid: 1, canceled: 2 } as const;
 type StatusFilter = 'todas' | 'paid' | 'open' | 'canceled';
@@ -120,7 +121,16 @@ export function Sales() {
   const [method, setMethod] = useState<PaymentMethod | ''>('');
   const [search, setSearch] = useState('');
   const [viewing, setViewing] = useState<Sale | null>(null);
-  const sales = useQuery({ queryKey: [...key, 'sales', month], queryFn: () => api.sales({ month }) });
+  // Ciclo de uma marca no lugar do mês (de começo a fim do ciclo).
+  const cycles = useCycles();
+  const [cycleId, setCycleId] = useState('');
+  const cycle = cycles.find((c) => c.id === cycleId);
+  const goMonth = (m: string) => (setCycleId(''), setMonth(m));
+  const sales = useQuery({
+    queryKey: [...key, 'sales', cycle ? `cycle-${cycle.id}` : month],
+    queryFn: () => (cycle ? api.sales({ from: cycle.startDate, to: cycle.endDate }) : api.sales({ month })),
+  });
+  const periodLabel = cycle ? `${cycle.brand} · ${cycle.name}` : formatMonth(month);
   const cancel = useMutation({ mutationFn: api.cancelSale, onSuccess: () => (setViewing(null), qc.invalidateQueries({ queryKey: key })) });
   const askCancel = (s: Sale) => window.confirm('Cancelar esta venda? Os produtos voltam ao estoque e o fiado dela some.') && cancel.mutate(s.id);
 
@@ -181,20 +191,30 @@ export function Sales() {
       {(sales.isError || cancel.isError) && <Notice tone="error">{errorMessage(sales.error ?? cancel.error)}</Notice>}
 
       <div className="mb-4 flex items-center gap-2">
-        <Button variant="outline" size="sm" onClick={() => setMonth(shiftMonth(month, -1))} aria-label="Mês anterior">
+        <Button variant="outline" size="sm" onClick={() => goMonth(shiftMonth(month, -1))} aria-label="Mês anterior">
           ‹
         </Button>
         <label className="relative">
           <span className="sr-only">Mês</span>
-          <Input type="month" className="w-auto" value={month} max={today.slice(0, 7)} onChange={(e) => setMonth(e.target.value || today.slice(0, 7))} />
+          <Input type="month" className="w-auto" value={month} max={today.slice(0, 7)} onChange={(e) => goMonth(e.target.value || today.slice(0, 7))} />
         </label>
-        <Button variant="outline" size="sm" onClick={() => setMonth(shiftMonth(month, 1))} disabled={month >= today.slice(0, 7)} aria-label="Próximo mês">
+        <Button variant="outline" size="sm" onClick={() => goMonth(shiftMonth(month, 1))} disabled={month >= today.slice(0, 7)} aria-label="Próximo mês">
           ›
         </Button>
+        {cycles.length > 0 && (
+          <Select aria-label="Ciclo" value={cycleId} onChange={(e) => setCycleId(e.target.value)}>
+            <option value="">Por mês</option>
+            {cycles.slice(0, 30).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.brand} · {c.name}
+              </option>
+            ))}
+          </Select>
+        )}
       </div>
 
       <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label={`Vendido em ${formatMonth(month)}`} value={formatBRL(revenue)} sub={`${valid.length} venda(s)`} />
+        <StatTile label={`Vendido em ${periodLabel}`} value={formatBRL(revenue)} sub={`${valid.length} venda(s)`} />
         <StatTile label="Recebido" value={formatBRL(valid.reduce((a, s) => a + s.paidCents, 0))} />
         <StatTile label="Fiado em aberto" value={formatBRL(valid.reduce((a, s) => a + s.balanceCents, 0))} sub={`${valid.filter((s) => s.balanceCents > 0).length} venda(s)`} />
         <StatTile
@@ -233,7 +253,7 @@ export function Sales() {
         <Loading />
       ) : !filtered.length ? (
         <Card>
-          <Empty>{all.length ? 'Nenhuma venda com esse filtro.' : `Nenhuma venda em ${formatMonth(month)}.`}</Empty>
+          <Empty>{all.length ? 'Nenhuma venda com esse filtro.' : `Nenhuma venda em ${periodLabel}.`}</Empty>
         </Card>
       ) : (
         <>

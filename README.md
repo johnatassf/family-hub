@@ -26,7 +26,8 @@ Tudo o que a aplicação usa hoje, para análise de custo, risco e melhorias.
 | **Worker** | `familia-hub` (ambiente `production`) | Um único Worker serve a API (`/api/*`) e o React | 100 mil requisições/dia; **10 ms de CPU** por requisição; 50 chamadas externas (`fetch`) por requisição; 3 MB de código comprimido (hoje 409 KB) |
 | **Static Assets** | build do Vite (`dist/client`) | HTML/JS/CSS do React. Só `/api/*` passa pelo Worker (`run_worker_first`); o resto é SPA | Grátis, não conta como requisição do Worker |
 | **D1** (SQLite gerenciado) | `familia-hub` · `eec1f6f5-41fd-4013-9bb1-9ab6e4a18682` · região **ENAM** (leste dos EUA) | Banco de tudo: login, famílias, finanças, planejamento, loja | 500 MB por banco (5 GB na conta); 5 milhões de linhas lidas/dia; 100 mil gravadas/dia; zera às 00:00 UTC (21h em Brasília) |
-| **KV** | `47f5e16aedbd4fc6bb8f96807cd78310` (binding `KV`) | Cache da chave de API da Pluggy (~100 min). Em dev, caixa de saída dos e-mails | 100 mil leituras/dia; 1 mil gravações/dia |
+| **KV** | `47f5e16aedbd4fc6bb8f96807cd78310` (binding `KV`) | Cache da chave de API da Pluggy (~100 min). Em dev, caixa de saída dos e-mails. **Arquivos da loja** (foto do produto, partes do PDF da revista) enquanto o R2 não estiver ligado: prefixo `files:`, até 24 MB por arquivo | 100 mil leituras/dia; 1 mil gravações/dia; 1 GB guardado |
+| R2 (opcional) | binding `FILES` — **ainda não ligado** (a conta precisa ativar o R2 no painel) | Quando existir, os arquivos da loja vão para ele em vez do KV (`packages/store/src/server/files.ts` escolhe sozinho) | 10 GB grátis |
 | **Rate Limiting** | `RL_AUTH`: 10/min por IP nas rotas de login · `RL_API`: 120/min por usuário (ou IP) no resto da API | Proteção contra abuso | Incluído |
 | **Cron Trigger** | `0 9 * * *` (06:00 em Brasília) | Sincronização diária das conexões Pluggy | Mesmo limite de CPU e de chamadas externas do Worker |
 | **Observability** | Logs ligados | `npx wrangler tail --env production` e painel da Cloudflare | Cota diária de logs do plano |
@@ -106,6 +107,8 @@ O app instalado funciona só com internet; sem conexão aparece a página `/offl
 | `0008_payment_method` | Forma de pagamento (`fin_transactions.payment_method`: Pix, transferência, boleto, débito…) |
 | `0009_third_party_category` | Categoria **Terceiros** nas famílias que já existiam |
 | `0010_fixed_expenses` | Gastos fixos pela média: `plan_entries.amount_mode`, `match_text`, `avg_months`, `due_day` |
+| `0011_store_orders` | Loja, Fase 2: `biz_brand_orders`, `biz_order_items`, `biz_ai_usage` e `biz_payables.brand_order_id` |
+| `0012_store_catalog` | Loja, Fase 3: `biz_brands` (com Natura, Avon e Jequiti em toda loja), `biz_cycles`, `biz_product_aliases`, `biz_catalogs`, `biz_catalog_parts`, `biz_catalog_items`; colunas `biz_products.brand_id/size/photo_key/needs_review/duration_days` e `biz_businesses.settings`. Só acrescenta |
 
 Toda tabela de dados tem `household_id` (ou `business_id` na loja) e toda consulta passa pela regra de acesso do módulo.
 
@@ -134,6 +137,7 @@ Toda tabela de dados tem `household_id` (ou `business_id` na loja) e toda consul
 | `BREVO_API_KEY` | ✅ | Envio de e-mail (chave "API key" `xkeysib-`, não a SMTP) |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | — (opcional) | Captcha nos formulários |
 | `RESEND_API_KEY` | — (alternativa) | Envio de e-mail pelo Resend |
+| `ANTHROPIC_API_KEY` | ✅ | Leitura por IA na loja (nota do pedido e revista do ciclo), modelo Claude Haiku 5.5. Sem ela, a conferência é à mão e a revista não é lida |
 
 Ordem dos provedores de e-mail: binding `EMAIL` (Cloudflare) → Resend → Brevo; usa o primeiro configurado.
 
@@ -268,16 +272,25 @@ Controle da loja da Larissa (revenda Natura, O Boticário, Avon, Jequiti, Eudora
 
 **Atenção:** remover alguém da família apaga as lojas dessa pessoa (e tira o acesso dela às outras) — `onMemberRemoved` em `packages/store/src/server/index.ts`. Ainda não há aviso antes da remoção.
 
+Uma loja só, com todas as marcas: a marca **filtra e soma**, nunca separa. Marcas e ciclos são cadastrados em Configurações.
+
 | Tela | O que faz |
 |---|---|
-| **Painel da loja** | Vendas e ticket médio do mês, lucro bruto (preço − custo), fiado a receber (e vencido), boletos dos próximos 30 dias, caixa previsto (a receber × a pagar), mais vendidos, estoque baixo, aniversariantes com mensagem pronta no WhatsApp. |
+| **Início** | Período escolhido (mês, mês passado, **ciclo de uma marca** ou datas): vendas, ticket e lucro com a variação sobre o período anterior; vendas, lucro e margem **por marca**; **funil das encomendas** (a pedir → na marca → chegou → entregue sem pagar). “Para hoje”: fiado vencendo, boletos, **prazo do pedido do ciclo**, **reposição** (quem deve precisar de novo, com mensagem no WhatsApp), entregas, aniversários, estoque baixo. Caixa previsto e mais vendidos do mês. |
 | **Vender** | PDV: busca de produtos e kits, item avulso, quantidade e preço editáveis, desconto, cliente (cadastro rápido), Dinheiro/Pix/Débito/Crédito/**Fiado** com data combinada; recibo para copiar ou enviar no WhatsApp. A venda baixa o estoque (o kit baixa os componentes). |
-| **Vendas** | Vendas do mês; cancelar devolve ao estoque. |
+| **Vendas** | Vendas do mês ou de um ciclo; cancelar devolve ao estoque. |
+| **Pedidos** | Encomendas das clientes e da loja: a pedir, pedido à marca (com boleto), chegou (lendo a nota com IA; o nome lido vira “outro nome” do produto) e entrega. Filtro por marca e ciclo; o ciclo vem sozinho do ciclo vigente da marca. |
 | **A receber (fiado)** | Vendas a prazo em aberto, vencidas primeiro; recebimento parcial; botão “Cobrar no WhatsApp”. |
-| **Clientes** | Quanto já comprou, quanto deve, última compra, aniversário, histórico. |
-| **Produtos e kits** | Produtos (custo, preço, margem, estoque, mínimo), **kits/cestas** montados com produtos + insumos (custo calculado, preço sugerido para 40% de margem, “dá para montar N”), insumos (caixas, laços). Entrada de mercadoria recalcula o custo médio. |
+| **Clientes** | Quanto já comprou, quanto deve, última compra, aniversário, histórico. Filtro por período/ciclo e marca (quanto cada uma comprou nele). Ficha com o ciclo atual de cada marca, divisão por marca, **reposição** (quando cada produto deve acabar) e **juntar fichas repetidas**. “Sumida” segue os dias das Configurações. |
+| **Produtos e kits** | Produtos (marca cadastrada, código da marca, tamanho, custo, preço, margem, estoque, mínimo, **quanto dura**, foto e **outros nomes**), **kits/cestas** montados com produtos + insumos (custo calculado, preço sugerido para 40% de margem, “dá para montar N”), insumos (caixas, laços). Entrada de mercadoria recalcula o custo médio. Filtro **a conferir** (criados pela nota, revista ou planilha), selo da promoção da revista e **juntar duplicados** (vendas, pedidos e estoque passam para o certo). |
+| **Revistas** | Sobe o PDF da revista do ciclo (~200 páginas): o navegador corta em partes de 12 páginas, a IA lê cada parte com foco nas promoções (preço “de/por”, % de desconto, “leve X pague Y”) e cada item é ligado ao produto pelo código, outro nome ou nome parecido. Na lista: só promoções, sem produto, ligar, cadastrar produto, usar o preço da revista e abrir a página no PDF. Parou no meio? Continua escolhendo o mesmo arquivo. O PDF das 6 revistas mais recentes fica guardado. |
+| **Relatórios** | Por produto, marca e categoria (quantidade, vendido, lucro, margem), clientes × produtos e estoque parado. Período/ciclo e marca; cada aba baixa em CSV (abre no Excel). |
 | **Boletos** | Boletos dos pedidos às marcas, parcelados por mês; marcação de **compartilhado**; pagar com valor diferente (desconto). |
-| **Acesso** | A dona escolhe quem da família ajuda ou só visualiza. |
+| **Configurações** | Marcas (cor, ciclo, prazo do boleto, margem, pedido mínimo, palavras que identificam a marca), ciclos de cada marca (com sugestão do próximo e data limite do pedido), regras de clientes e reposição (dias para “sumida”, antecedência do aviso, duração padrão por categoria), tema, uso da IA no mês e quem tem acesso. |
+
+**Recompra e reposição:** para cada cliente e produto, a previsão usa 1º o intervalo das compras dela (2 compras ou mais), 2º a duração do produto (a informada ou a **aprendida**: mediana das recompras de todas as clientes, com 3 ou mais) e 3º a duração da categoria; a quantidade da última compra estende a previsão. Some da lista quando o produto já está encomendado para ela.
+
+**Contrato da loja com o núcleo** (`apps/platform/test/store-boundary.test.ts` garante): o pacote `@familia/store` só importa `@familia/core`, `@familia/ui`, `@familia/shared` e bibliotecas — nunca o financeiro; e nada do núcleo, da interface comum ou do financeiro importa a loja. A loja entra no app só por `storeModule` (servidor: rotas `/api/store`, `onMemberRemoved`) e `storeWebModule` (telas). Os bindings que ela usa estão em `StoreBindings` (`DB`, `KV`, `ANTHROPIC_API_KEY`, `FILES` opcional).
 
 **Importar a planilha atual** (abas “Contas a Pagar”, “Boletos compartilhados”, “Compras Clientes”, “Cliente”):
 
@@ -288,7 +301,7 @@ python apps/platform/scripts/importar-planilha-loja.py "Trabalho 2026.xlsx" --em
 
 O servidor interpreta as abas (`packages/store/src/import.ts`, com testes): junta boletos repetidos entre as abas (marca “A confirmar” casa por data e valor), mantém separados boletos idênticos da mesma aba, transforma o fiado em vendas em aberto com os itens e o que já foi pago, não duplica a venda que está no registro e no fiado, e monta o catálogo inicial reconhecendo a marca pela descrição. Só roda numa loja vazia.
 
-**Backlog da área Empresa:** controle da empresa do Jonatas; importar a planilha direto pela tela; campanhas/ciclos das marcas; comissão de revenda; lembrete automático de cobrança e aniversário.
+**Backlog da área Empresa:** controle da empresa do Jonatas; importar a planilha direto pela tela; comissão de revenda; lembrete automático de cobrança, aniversário e reposição; ligar o R2 para os arquivos.
 
 ## Sincronização com a Pluggy
 

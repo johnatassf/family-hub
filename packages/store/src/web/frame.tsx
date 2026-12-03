@@ -33,7 +33,7 @@ export const Icon = ({ name, size = 22 }: { name: keyof typeof ICON | string; si
 );
 
 /** Páginas que ficam no "Mais": o item Mais acende nelas. */
-const UNDER_MORE = ['mais', 'vendas', 'receber', 'produtos', 'boletos', 'config', 'acesso'];
+const UNDER_MORE = ['mais', 'vendas', 'receber', 'produtos', 'revistas', 'relatorios', 'boletos', 'config', 'acesso'];
 
 function Tab({ to, label, icon, end, active }: { to: string; label: string; icon: string; end?: boolean; active?: boolean }) {
   return (
@@ -57,6 +57,7 @@ const ACTIONS = [
   { to: `${BASE}/receber`, label: 'Receber pagamento', hint: 'Alguém pagou o fiado, inteiro ou uma parte' },
   { to: `${BASE}/clientes?novo=1`, label: 'Novo cliente', hint: 'Nome, WhatsApp e aniversário' },
   { to: `${BASE}/produtos?novo=1`, label: 'Novo produto', hint: 'Produto, kit ou insumo' },
+  { to: `${BASE}/revistas`, label: 'Revista do ciclo', hint: 'Sobe o PDF e vê as promoções ligadas aos produtos' },
 ];
 
 /** Folha que sobe do ➕ com as ações rápidas. */

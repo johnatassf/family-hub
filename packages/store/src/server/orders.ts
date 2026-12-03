@@ -1,9 +1,20 @@
 // Fase 2 da loja: pedidos de clientes, pedido à marca, recebimento da mercadoria e entrega.
 // Caminho de um item: a pedir → pedido à marca → chegou → entregue (vira venda). Item da loja chega direto no estoque.
 import { fail, newId, nowIso } from '@familia/core';
-import { type BrandOrder, type OrderItem, type OrderItemInput, type OrderStatus, type PaymentMethod, normalizeBrand } from '../shared';
+import { type BrandOrder, type OrderItem, type OrderItemInput, type OrderStatus, type PaymentMethod, bestMatch, foldKey } from '../shared';
 import { type BizCtx, canWrite, todayBR } from './access';
+import { currentCycleNames, findBrand } from './brands';
+import { aliasStatement, matchCandidates } from './catalog';
 import { createSale } from './service';
+
+/** Marca cadastrada pelo nome (sem diferenciar acento/maiúsculas); null se vazia ou desconhecida. */
+async function brandsOf(db: D1Database, businessId: string) {
+  const { results } = await db.prepare(`SELECT id, name FROM biz_brands WHERE business_id = ?`).bind(businessId).all<{ id: string; name: string }>();
+  return (name: string | null | undefined) => {
+    const k = foldKey(name);
+    return k ? (results.find((b) => foldKey(b.name) === k) ?? null) : null;
+  };
+}
 
 interface ItemRow {
   id: string;
@@ -86,8 +97,12 @@ export async function createOrder(db: D1Database, biz: BizCtx, input: { customer
   }
   const now = nowIso();
   const ids: string[] = [];
+  const brandOf = await brandsOf(db, biz.businessId);
+  // Sem ciclo informado, cada item recebe o ciclo vigente da marca dele (#5).
+  const cycles = input.cycle?.trim() ? null : await currentCycleNames(db, biz.businessId);
   const stmts = input.items.map((i) => {
     const p = i.productId ? products.get(i.productId)! : null;
+    const brand = brandOf(i.brand)?.name ?? p?.brand ?? null;
     const id = newId();
     ids.push(id);
     return db
@@ -100,13 +115,13 @@ export async function createOrder(db: D1Database, biz: BizCtx, input: { customer
         biz.businessId,
         input.customerId ?? null,
         p ? i.productId : null,
-        normalizeBrand(i.brand) ?? p?.brand ?? null,
+        brand,
         i.code?.trim() || p?.sku || null,
         i.description.trim() || p?.name || 'Item',
         i.qty,
         i.unitPriceCents ?? p?.price_cents ?? null,
         i.unitCostCents ?? p?.cost_cents ?? null,
-        input.cycle?.trim() || null,
+        input.cycle?.trim() || (brand ? (cycles?.get(foldKey(brand)) ?? null) : null),
         i.notes ?? null,
         biz.userId,
         now,
@@ -152,7 +167,7 @@ export async function updateOrderItem(
   set('qty', p.qty);
   set('unit_price_cents', p.unitPriceCents);
   set('unit_cost_cents', p.unitCostCents);
-  set('brand', p.brand === undefined ? undefined : normalizeBrand(p.brand));
+  if (p.brand !== undefined) set('brand', (await brandsOf(db, biz.businessId))(p.brand)?.name ?? null);
   set('code', p.code === undefined ? undefined : p.code?.trim() || null);
   set('notes', p.notes);
   set('status', p.status);
@@ -198,7 +213,8 @@ export async function placeBrandOrder(
   input: { brand: string; cycle?: string | null; date: string; itemIds: string[]; notes?: string | null; bills?: { dueDate: string; amountCents: number }[] },
 ) {
   canWrite(biz);
-  const brand = normalizeBrand(input.brand) ?? input.brand.trim();
+  const brand = (await findBrand(db, biz.businessId, input.brand))?.name ?? input.brand.trim();
+  const cycle = input.cycle?.trim() || (await currentCycleNames(db, biz.businessId)).get(foldKey(brand)) || null;
   const ids = [...new Set(input.itemIds)];
   const { results } = await db
     .prepare(`SELECT id, status FROM biz_order_items WHERE business_id = ? AND id IN (${ids.map(() => '?').join(',')})`)
@@ -212,7 +228,7 @@ export async function placeBrandOrder(
   await db.batch([
     db
       .prepare(`INSERT INTO biz_brand_orders (id, business_id, brand, cycle, status, placed_date, notes, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'placed', ?, ?, ?, ?, ?)`)
-      .bind(id, biz.businessId, brand, input.cycle?.trim() || null, input.date, input.notes ?? null, biz.userId, now, now),
+      .bind(id, biz.businessId, brand, cycle, input.date, input.notes ?? null, biz.userId, now, now),
     db.prepare(`UPDATE biz_order_items SET status = 'ordered', brand_order_id = ?, updated_at = ? WHERE business_id = ? AND id IN (${marks})`).bind(id, now, biz.businessId, ...ids),
     ...(input.bills ?? []).map((b, k, all) =>
       db
@@ -220,7 +236,7 @@ export async function placeBrandOrder(
           `INSERT INTO biz_payables (id, business_id, supplier, description, due_date, amount_cents, status, shared, brand_order_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?)`,
         )
-        .bind(newId(), biz.businessId, brand, `Pedido ${brand}${input.cycle ? ` ciclo ${input.cycle}` : ''}${all.length > 1 ? ` · parcela ${k + 1}/${all.length}` : ''}`, b.dueDate, b.amountCents, id, now, now),
+        .bind(newId(), biz.businessId, brand, `Pedido ${brand}${cycle ? ` ${/^\d+$/.test(cycle) ? `ciclo ${cycle}` : cycle}` : ''}${all.length > 1 ? ` · parcela ${k + 1}/${all.length}` : ''}`, b.dueDate, b.amountCents, id, now, now),
     ),
   ]);
   return { id };
@@ -253,19 +269,13 @@ interface ProductLite {
   stock_qty: number | null;
   cost_cents: number | null;
 }
-const fold = (s: string | null | undefined) =>
-  (s ?? '')
-    .normalize('NFKD')
-    .replace(/\p{Mn}/gu, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
 
 /**
  * Chegou a caixa: os itens conferidos entram no estoque (custo médio atualizado) e ficam "chegou";
  * os que não vieram voltam para "a pedir". Item da loja (sem cliente) já fica no estoque como entregue.
  * `extras`: o que veio sem estar no pedido (entra no estoque da loja).
- * Produto que ainda não existe no cadastro é criado pelo código e pela descrição.
+ * O produto é achado pelo código, apelido ou nome (#4); se não existir, é criado “a revisar”.
+ * `readAs`: o nome como a nota trouxe; se for diferente do produto, vira apelido (a próxima leitura acerta sozinha).
  */
 export async function receiveBrandOrder(
   db: D1Database,
@@ -273,7 +283,7 @@ export async function receiveBrandOrder(
   id: string,
   input: {
     date: string;
-    arrived: { itemId: string; unitCostCents?: number | null }[];
+    arrived: { itemId: string; unitCostCents?: number | null; readAs?: string | null }[];
     extras?: { description: string; code?: string | null; qty: number; unitCostCents?: number | null; unitPriceCents?: number | null }[];
   },
 ) {
@@ -291,22 +301,24 @@ export async function receiveBrandOrder(
   const stock = new Map<string, { qty: number; cost: number | null; tracked: boolean }>();
   const created = new Map<string, string>(); // chave código/nome → produto criado agora
 
+  const candidates = (await matchCandidates(db, biz.businessId)).filter((p) => catalog.some((c) => c.id === p.id));
+  const brandOf = await brandsOf(db, biz.businessId);
   const productFor = (desc: string, code: string | null, brand: string | null, priceCents: number | null, cost: number | null) => {
-    const byCode = code ? catalog.find((p) => p.sku === code && (!brand || !p.brand || p.brand === brand)) : undefined;
-    const byName = byCode ?? catalog.find((p) => fold(p.name) === fold(desc) && (!brand || !p.brand || p.brand === brand));
-    if (byName) return byName.id;
-    const key = code ? `c:${code}` : `n:${fold(desc)}`;
+    const found = bestMatch(desc, candidates, { brand, code });
+    if (found) return found.productId;
+    const key = code ? `c:${code}` : `n:${foldKey(desc)}`;
     const existing = created.get(key);
     if (existing) return existing;
     const pid = newId();
     created.set(key, pid);
+    const b = brandOf(brand);
     stmts.push(
       db
         .prepare(
-          `INSERT INTO biz_products (id, business_id, kind, name, brand, sku, cost_cents, price_cents, stock_qty, notes, created_at, updated_at)
-           VALUES (?, ?, 'product', ?, ?, ?, ?, ?, 0, 'Cadastrado ao receber o pedido da marca', ?, ?)`,
+          `INSERT INTO biz_products (id, business_id, kind, name, brand, brand_id, sku, cost_cents, price_cents, stock_qty, notes, needs_review, created_at, updated_at)
+           VALUES (?, ?, 'product', ?, ?, ?, ?, ?, ?, 0, 'Cadastrado ao receber o pedido da marca', 1, ?, ?)`,
         )
-        .bind(pid, biz.businessId, desc, brand, code, cost, priceCents, now, now),
+        .bind(pid, biz.businessId, desc, b?.name ?? brand, b?.id ?? null, code, cost, priceCents, now, now),
     );
     stock.set(pid, { qty: 0, cost, tracked: true });
     return pid;
@@ -330,6 +342,10 @@ export async function receiveBrandOrder(
     const cost = a.unitCostCents ?? it.unit_cost_cents;
     const pid = it.product_id ?? productFor(it.description, it.code, it.brand ?? o.brand, it.unit_price_cents, cost);
     addStock(pid, it.qty, cost);
+    if (a.readAs) {
+      const alias = aliasStatement(db, biz.businessId, pid, catalog.find((p) => p.id === pid)?.name ?? it.description, a.readAs, 'receipt');
+      if (alias) stmts.push(alias);
+    }
     stmts.push(
       db
         .prepare(`UPDATE biz_order_items SET status = ?, product_id = ?, unit_cost_cents = ?, updated_at = ? WHERE id = ?`)

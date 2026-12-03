@@ -26,7 +26,8 @@ import {
   thClass,
   useSort,
 } from '@familia/ui';
-import { BRANDS, type Payable, formatBRL } from '../../shared';
+import { type Payable, formatBRL } from '../../shared';
+import { useBrands } from '../brands';
 import { addDays, todayBR } from '../api';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
@@ -37,7 +38,8 @@ function NewPayable({ onDone }: { onDone: () => void }) {
   const { api, key } = useBiz();
   const qc = useQueryClient();
   const formId = useId();
-  const [supplier, setSupplier] = useState('Natura');
+  const brands = useBrands();
+  const [supplier, setSupplier] = useState(brands.active[0]?.name ?? 'Outra');
   const [other, setOther] = useState('');
   const [dueDate, setDueDate] = useState(todayBR());
   const [amount, setAmount] = useState('');
@@ -89,7 +91,7 @@ function NewPayable({ onDone }: { onDone: () => void }) {
       >
         <Field label="Fornecedor">
           <Select className="w-full" value={supplier} onChange={(e) => setSupplier(e.target.value)}>
-            {BRANDS.filter((b) => b !== 'Própria').map((b) => (
+            {[...brands.active.map((b) => b.name).filter((b) => b !== 'Própria'), 'Outra'].map((b) => (
               <option key={b}>{b}</option>
             ))}
           </Select>

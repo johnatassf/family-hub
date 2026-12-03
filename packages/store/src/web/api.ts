@@ -1,7 +1,32 @@
 import { apiFetch } from '@familia/ui';
-import type { BizRole, BrandOrder, Business, Customer, OrderItem, OrderItemInput, Payable, PaymentMethod, Product, ProductKind, ReceiptReading, Sale, SaleItemInput, StoreDashboard } from '../shared';
+import type {
+  BizRole,
+  Brand,
+  BrandOrder,
+  Business,
+  Catalog,
+  CatalogItem,
+  Customer,
+  Cycle,
+  OrderItem,
+  OrderItemInput,
+  Payable,
+  PaymentMethod,
+  Product,
+  ProductKind,
+  ReceiptReading,
+  Replenishment,
+  Sale,
+  SaleItemInput,
+  StoreDashboard,
+  StoreOverview,
+  StoreReports,
+  StoreSettings,
+} from '../shared';
 
 const enc = encodeURIComponent;
+const qs = (q: Record<string, string | number | boolean | null | undefined>) =>
+  new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== null && v !== '' && v !== false).map(([k, v]) => [k, String(v)])).toString();
 
 export interface ProductInput {
   kind: ProductKind;
@@ -15,7 +40,14 @@ export interface ProductInput {
   minStock?: number | null;
   active?: boolean;
   notes?: string | null;
+  size?: string | null;
+  durationDays?: number | null;
+  needsReview?: boolean;
 }
+
+export type BrandInput = Partial<Omit<Brand, 'id' | 'products'>> & { name: string };
+export type CycleInput = Omit<Cycle, 'id' | 'brand'>;
+export type PartResult = { part: number; status: 'done' | 'error'; items: number; error: string | null };
 
 export interface PayableInput {
   supplier: string;
@@ -44,10 +76,11 @@ export function storeApi(bid: string) {
     moveStock: (id: string, body: { delta: number; reason: 'purchase' | 'adjust'; unitCostCents?: number | null }) =>
       apiFetch<{ stockQty: number; costCents: number | null }>(`${b}/products/${enc(id)}/stock`, { method: 'POST', body }),
     customers: () => apiFetch<Customer[]>(`${b}/customers`),
+    /** Com período (mês/ciclo) e marca: quanto cada cliente comprou nele. */
+    customersIn: (q: { from?: string; to?: string; brand?: string }) => apiFetch<Customer[]>(`${b}/customers?${qs(q)}`),
     createCustomer: (c: { name: string; phone?: string | null; birthday?: string | null; notes?: string | null }) => apiFetch<{ id: string }>(`${b}/customers`, { method: 'POST', body: c }),
     updateCustomer: (id: string, c: { name?: string; phone?: string | null; birthday?: string | null; notes?: string | null }) => apiFetch(`${b}/customers/${enc(id)}`, { method: 'PATCH', body: c }),
-    sales: (q: { month?: string; status?: Sale['status']; customerId?: string } = {}) =>
-      apiFetch<Sale[]>(`${b}/sales?${new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][])}`),
+    sales: (q: { month?: string; from?: string; to?: string; status?: Sale['status']; customerId?: string } = {}) => apiFetch<Sale[]>(`${b}/sales?${qs(q)}`),
     createSale: (s: { date: string; customerId?: string | null; items: SaleItemInput[]; discountCents?: number; paymentMethod: PaymentMethod; dueDate?: string | null; notes?: string | null }) =>
       apiFetch<{ id: string; totalCents: number }>(`${b}/sales`, { method: 'POST', body: s }),
     addPayment: (id: string, p: { amountCents: number; method: Exclude<PaymentMethod, 'fiado'>; date?: string }) => apiFetch<{ balanceCents: number }>(`${b}/sales/${enc(id)}/payments`, { method: 'POST', body: p }),
@@ -71,12 +104,47 @@ export function storeApi(bid: string) {
     undoBrandOrder: (id: string) => apiFetch(`${b}/brand-orders/${enc(id)}`, { method: 'DELETE' }),
     receiveBrandOrder: (
       id: string,
-      r: { date: string; arrived: { itemId: string; unitCostCents?: number | null }[]; extras?: { description: string; code?: string | null; qty: number; unitCostCents?: number | null; unitPriceCents?: number | null }[] },
+      r: { date: string; arrived: { itemId: string; unitCostCents?: number | null; readAs?: string | null }[]; extras?: { description: string; code?: string | null; qty: number; unitCostCents?: number | null; unitPriceCents?: number | null }[] },
     ) => apiFetch<{ arrived: number; missing: number; createdProducts: number }>(`${b}/brand-orders/${enc(id)}/receive`, { method: 'POST', body: r }),
     deliver: (d: { customerId: string; itemIds: string[]; paymentMethod: PaymentMethod; dueDate?: string | null; discountCents?: number }) =>
       apiFetch<{ id: string; totalCents: number }>(`${b}/deliveries`, { method: 'POST', body: d }),
     readReceipt: (f: { mediaType: string; data: string }) => apiFetch<ReceiptReading>(`${b}/ai/read`, { method: 'POST', body: f }),
-    aiUsage: () => apiFetch<{ enabled: boolean; model: string; readings: number; usd: number }>(`${b}/ai/usage`),
+    aiUsage: () => apiFetch<{ enabled: boolean; model: string; readings: number; catalogParts: number; usd: number }>(`${b}/ai/usage`),
+    // Marcas, ciclos e configurações
+    brands: () => apiFetch<Brand[]>(`${b}/brands`),
+    createBrand: (x: BrandInput) => apiFetch<{ id: string }>(`${b}/brands`, { method: 'POST', body: x }),
+    updateBrand: (id: string, x: Partial<BrandInput>) => apiFetch(`${b}/brands/${enc(id)}`, { method: 'PATCH', body: x }),
+    cycles: () => apiFetch<Cycle[]>(`${b}/cycles`),
+    suggestCycle: (brandId: string) => apiFetch<{ name: string; startDate: string; endDate: string; orderDeadline: string }>(`${b}/cycles/suggest?${qs({ brandId })}`),
+    createCycle: (x: CycleInput) => apiFetch<{ id: string }>(`${b}/cycles`, { method: 'POST', body: x }),
+    updateCycle: (id: string, x: Partial<CycleInput>) => apiFetch(`${b}/cycles/${enc(id)}`, { method: 'PATCH', body: x }),
+    deleteCycle: (id: string) => apiFetch(`${b}/cycles/${enc(id)}`, { method: 'DELETE' }),
+    settings: () => apiFetch<StoreSettings>(`${b}/settings`),
+    updateSettings: (x: Partial<StoreSettings>) => apiFetch<StoreSettings>(`${b}/settings`, { method: 'PATCH', body: x }),
+    // Catálogo
+    setAliases: (id: string, aliases: string[]) => apiFetch(`${b}/products/${enc(id)}/aliases`, { method: 'PUT', body: { aliases } }),
+    mergeProduct: (id: string, intoId: string) => apiFetch(`${b}/products/${enc(id)}/merge`, { method: 'POST', body: { intoId } }),
+    photo: (id: string) => apiFetch<Blob>(`${b}/products/${enc(id)}/photo`, { blob: true }),
+    setPhoto: (id: string, file: Blob) => apiFetch(`${b}/products/${enc(id)}/photo`, { method: 'PUT', file }),
+    removePhoto: (id: string) => apiFetch(`${b}/products/${enc(id)}/photo`, { method: 'DELETE' }),
+    mergeCustomer: (id: string, intoId: string) => apiFetch(`${b}/customers/${enc(id)}/merge`, { method: 'POST', body: { intoId } }),
+    // Revista
+    catalogs: () => apiFetch<Catalog[]>(`${b}/catalogs`),
+    createCatalog: (x: { brand: string; cycleId?: string | null; title: string; fileName?: string | null; pages: number }) =>
+      apiFetch<{ id: string; parts: { part: number; firstPage: number; lastPage: number }[] }>(`${b}/catalogs`, { method: 'POST', body: x }),
+    deleteCatalog: (id: string) => apiFetch(`${b}/catalogs/${enc(id)}`, { method: 'DELETE' }),
+    uploadCatalogPart: (id: string, part: number, pdf: Blob) => apiFetch<PartResult>(`${b}/catalogs/${enc(id)}/parts/${part}`, { method: 'PUT', file: pdf }),
+    rereadCatalogPart: (id: string, part: number) => apiFetch<PartResult>(`${b}/catalogs/${enc(id)}/parts/${part}/read`, { method: 'POST' }),
+    catalogPartFile: (id: string, part: number) => apiFetch<Blob>(`${b}/catalogs/${enc(id)}/parts/${part}/file`, { blob: true }),
+    catalogItems: (id: string) => apiFetch<CatalogItem[]>(`${b}/catalogs/${enc(id)}/items`),
+    relinkCatalog: (id: string) => apiFetch<{ linked: number }>(`${b}/catalogs/${enc(id)}/relink`, { method: 'POST' }),
+    linkCatalogItem: (id: string, productId: string | null) => apiFetch(`${b}/catalog-items/${enc(id)}`, { method: 'PATCH', body: { productId } }),
+    productFromCatalogItem: (id: string, category?: string | null) => apiFetch<{ id: string }>(`${b}/catalog-items/${enc(id)}/product`, { method: 'POST', body: { category: category ?? null } }),
+    applyCatalogPrice: (id: string) => apiFetch<{ priceCents: number }>(`${b}/catalog-items/${enc(id)}/apply-price`, { method: 'POST' }),
+    // Indicadores
+    replenishment: (customerId?: string) => apiFetch<Replenishment[]>(`${b}/replenishment?${qs({ customerId })}`),
+    overview: (from: string, to: string) => apiFetch<StoreOverview>(`${b}/overview?${qs({ from, to })}`),
+    reports: (q: { from: string; to: string; brand?: string; staleDays?: number }) => apiFetch<StoreReports>(`${b}/reports?${qs(q)}`),
     /** Exclui a loja inteira; o servidor exige o nome exato da loja como confirmação. */
     deleteBusiness: (confirmName: string) => apiFetch(b, { method: 'DELETE', body: { confirmName } }),
   };
@@ -87,6 +155,18 @@ export type StoreApi = ReturnType<typeof storeApi>;
 /** Data de hoje em Brasília (AAAA-MM-DD). */
 export const todayBR = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 export const addDays = (isoDay: string, days: number) => new Date(Date.parse(`${isoDay}T12:00:00Z`) + days * 86400_000).toISOString().slice(0, 10);
+
+/** Foto reduzida (lado maior até `maxPx`) em JPEG, para guardar leve. */
+export async function shrinkImage(file: Blob, maxPx = 900, quality = 0.8): Promise<Blob> {
+  if (!file.type.startsWith('image/')) throw new Error('Envie uma foto.');
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxPx / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Não consegui ler a foto.'))), 'image/jpeg', quality));
+}
 
 /**
  * Prepara um arquivo para a IA: foto reduzida para no máximo 1600 px em JPEG (fica leve e rápida de enviar);

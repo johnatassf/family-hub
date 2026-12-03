@@ -44,6 +44,19 @@ export interface Product {
   /** Kits: quantos dá para montar com o estoque atual dos componentes controlados. */
   buildable?: number | null;
   soldLast30?: number;
+  brandId?: string | null;
+  /** Volume/tamanho, ex.: 100 ml. */
+  size?: string | null;
+  hasPhoto?: boolean;
+  /** Criado pela IA ou por texto livre: conferir. */
+  needsReview?: boolean;
+  /** Quanto tempo o produto dura (dias), para a recompra. */
+  durationDays?: number | null;
+  /** Duração aprendida pelas recompras de todas as clientes. */
+  learnedDays?: number | null;
+  aliases?: string[];
+  /** Oferta na revista mais recente da marca. */
+  promo?: { priceCents: number | null; regularPriceCents: number | null; discountPct: number | null; promoText: string | null; catalogTitle: string; page: number | null } | null;
 }
 
 export interface Customer {
@@ -56,6 +69,12 @@ export interface Customer {
   totalSpentCents: number;
   lastPurchase: string | null;
   openSales: number;
+  /** Encomendas em andamento (a pedir, na marca, chegou). */
+  openOrders?: number;
+  /** Com período (mês/ciclo) e marca escolhidos: quanto comprou e quantas unidades. */
+  periodSpentCents?: number;
+  periodItems?: number;
+  purchases?: number;
 }
 
 export interface SaleItemInput {
@@ -148,10 +167,31 @@ const BRAND_KEYWORDS: [string, string[]][] = [
 
 const fold = (s: string) => s.normalize('NFKD').replace(/\p{Mn}/gu, '').toLowerCase();
 
-/** Marca provável pela descrição (palavras-chave de linhas conhecidas). */
-export function inferBrand(description: string): string | null {
+/** Texto para comparar nomes: sem acento, minúsculo, só letras/números e espaços simples. */
+export const foldKey = (s: string | null | undefined) =>
+  fold(s ?? '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/**
+ * Marca provável pela descrição. Com as marcas cadastradas da loja, usa o nome e as palavras-chave de cada uma;
+ * sem elas (ou sem acerto), as palavras-chave conhecidas de cada marca.
+ */
+export function inferBrand(description: string, brands?: { name: string; keywords?: string | null; active?: boolean }[]): string | null {
   const d = ` ${fold(description)} `;
-  for (const [brand, keys] of BRAND_KEYWORDS) if (keys.some((k) => d.includes(k))) return brand;
+  if (brands?.length) {
+    for (const b of brands) {
+      if (b.active === false) continue;
+      const keys = [fold(b.name), ...(b.keywords ?? '').split(',').map((k) => fold(k).trim())].filter((k) => k.length >= 3);
+      if (keys.some((k) => d.includes(` ${k}`))) return b.name;
+    }
+  }
+  for (const [brand, keys] of BRAND_KEYWORDS) {
+    if (!keys.some((k) => d.includes(k))) continue;
+    if (!brands?.length) return brand;
+    const own = brands.find((b) => fold(b.name) === fold(brand));
+    if (own) return own.name;
+  }
   return null;
 }
 
@@ -273,4 +313,400 @@ export function parseOrderText(text: string): { qty: number; description: string
     out.push({ qty, description: name, code, unitPriceCents: price });
   }
   return out;
+}
+
+// ---------- Marcas, ciclos e configurações (#3, #5) ----------
+
+export interface Brand {
+  id: string;
+  name: string;
+  color: string | null;
+  active: boolean;
+  cycleDays: number | null;
+  billDays: number | null;
+  marginPct: number | null;
+  minOrderCents: number | null;
+  minOrderPoints: number | null;
+  keywords: string | null;
+  products: number;
+}
+
+export interface Cycle {
+  id: string;
+  brandId: string;
+  brand: string;
+  name: string;
+  startDate: string;
+  endDate: string;
+  orderDeadline: string | null;
+  notes: string | null;
+}
+
+/** Configurações da loja (guardadas em JSON). */
+export interface StoreSettings {
+  /** Sem comprar há mais que isso: cliente "sumida". */
+  goneDays: number;
+  /** Duração padrão (dias) por categoria, para a reposição quando o produto não tem duração própria. */
+  categoryDays: Record<string, number>;
+  /** Avisar a reposição com quantos dias de antecedência. */
+  leadDays: number;
+}
+
+export const DEFAULT_SETTINGS: StoreSettings = {
+  goneDays: 60,
+  categoryDays: { Perfumaria: 90, 'Corpo e banho': 30, Rosto: 45, Cabelo: 45, Maquiagem: 90, Infantil: 30 },
+  leadDays: 5,
+};
+
+/** Lê o JSON guardado, completando o que faltar com o padrão. */
+export function parseSettings(raw: string | null | undefined): StoreSettings {
+  let v: Partial<StoreSettings> = {};
+  try {
+    v = raw ? (JSON.parse(raw) as Partial<StoreSettings>) : {};
+  } catch {
+    v = {};
+  }
+  return {
+    goneDays: Number.isInteger(v.goneDays) && v.goneDays! > 0 ? v.goneDays! : DEFAULT_SETTINGS.goneDays,
+    leadDays: Number.isInteger(v.leadDays) && v.leadDays! >= 0 ? v.leadDays! : DEFAULT_SETTINGS.leadDays,
+    categoryDays: { ...DEFAULT_SETTINGS.categoryDays, ...(v.categoryDays ?? {}) },
+  };
+}
+
+const dayMs = 86400_000;
+const toMs = (iso: string) => Date.parse(`${iso.slice(0, 10)}T12:00:00Z`);
+/** Soma dias a uma data AAAA-MM-DD. */
+export const plusDays = (iso: string, days: number) => new Date(toMs(iso) + days * dayMs).toISOString().slice(0, 10);
+/** Dias de `from` até `to` (negativo se `to` vem antes). */
+export const daysBetween = (from: string, to: string) => Math.round((toMs(to) - toMs(from)) / dayMs);
+
+/** Ciclo da marca vigente na data (o que começou mais tarde, se houver sobreposição). */
+export function cycleAt<T extends { brandId: string; startDate: string; endDate: string }>(cycles: T[], brandId: string, date: string): T | null {
+  const d = date.slice(0, 10);
+  return cycles.filter((c) => c.brandId === brandId && c.startDate <= d && d <= c.endDate).sort((a, b) => b.startDate.localeCompare(a.startDate))[0] ?? null;
+}
+
+/**
+ * Próximo ciclo sugerido: começa no dia seguinte ao fim do último e dura `cycleDays` (padrão 21);
+ * o nome soma 1 ao primeiro número ("Ciclo 17/2026" → "Ciclo 18/2026"). O pedido fecha 2 dias antes do fim.
+ */
+export function suggestNextCycle(last: { name: string; endDate: string } | null, cycleDays: number | null, today: string) {
+  const days = cycleDays && cycleDays > 0 ? cycleDays : 21;
+  const startDate = last ? plusDays(last.endDate, 1) : today;
+  const endDate = plusDays(startDate, days - 1);
+  let name = `Ciclo ${startDate.slice(8, 10)}/${startDate.slice(5, 7)}`;
+  if (last) {
+    const m = /\d+/.exec(last.name);
+    name = m ? `${last.name.slice(0, m.index)}${Number(m[0]) + 1}${last.name.slice(m.index + m[0].length)}` : `${last.name} (seguinte)`;
+  }
+  return { name, startDate, endDate, orderDeadline: plusDays(endDate, -2) };
+}
+
+// ---------- Catálogo: busca do produto pelo código, apelido ou nome (#4) ----------
+
+export interface MatchCandidate {
+  id: string;
+  name: string;
+  brand: string | null;
+  sku: string | null;
+  aliases?: string[];
+}
+
+export interface ProductMatch {
+  productId: string;
+  score: number;
+  reason: 'code' | 'alias' | 'name' | 'similar';
+}
+
+const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'com', 'para', 'p', 'a', 'o', 'em', 'ml', 'g', 'un', 'kit']);
+const words = (s: string) => foldKey(s).split(' ').filter((w) => w.length > 1 && !STOP.has(w));
+
+/** Parecença entre dois nomes (0 a 1): palavras em comum sobre as palavras do menor, com leve peso pela diferença de tamanho. */
+export function nameSimilarity(a: string, b: string) {
+  const wa = new Set(words(a));
+  const wb = new Set(words(b));
+  if (!wa.size || !wb.size) return 0;
+  let common = 0;
+  for (const w of wa) if (wb.has(w) || [...wb].some((x) => x.length >= 4 && w.length >= 4 && (x.startsWith(w) || w.startsWith(x)))) common++;
+  const small = Math.min(wa.size, wb.size);
+  return (common / small) * (small / Math.max(wa.size, wb.size)) ** 0.25;
+}
+
+/**
+ * Candidatos para um texto lido (nota, revista, mensagem), do mais provável para o menos:
+ * código exato (100) > apelido exato (90) > nome exato (85) > nome parecido (até 70).
+ * Com a marca informada, produtos de outra marca saem e os sem marca perdem um pouco.
+ */
+export function matchProduct(text: string, products: MatchCandidate[], opts: { brand?: string | null; code?: string | null; limit?: number } = {}): ProductMatch[] {
+  const key = foldKey(text);
+  const code = (opts.code ?? '').replace(/\D/g, '') || /^\s*(\d{4,7})\b/.exec(text)?.[1] || null;
+  const brand = opts.brand ? fold(opts.brand) : null;
+  const out: ProductMatch[] = [];
+  for (const p of products) {
+    if (brand && p.brand && fold(p.brand) !== brand) continue;
+    const penalty = brand && !p.brand ? 5 : 0;
+    let best: ProductMatch | null = null;
+    if (code && p.sku && p.sku.replace(/\D/g, '') === code) best = { productId: p.id, score: 100, reason: 'code' };
+    else if (key && p.aliases?.some((a) => foldKey(a) === key)) best = { productId: p.id, score: 90, reason: 'alias' };
+    else if (key && foldKey(p.name) === key) best = { productId: p.id, score: 85, reason: 'name' };
+    else if (key) {
+      const sim = Math.max(nameSimilarity(text, p.name), ...(p.aliases ?? []).map((a) => nameSimilarity(text, a)));
+      if (sim >= 0.5) best = { productId: p.id, score: Math.round(sim * 70), reason: 'similar' };
+    }
+    if (best) out.push({ ...best, score: best.score - penalty });
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, opts.limit ?? 5);
+}
+
+/** O melhor candidato, só se for seguro ligar sozinho (código, apelido, nome exato ou muito parecido e sem empate). */
+export function bestMatch(text: string, products: MatchCandidate[], opts: { brand?: string | null; code?: string | null } = {}) {
+  const [first, second] = matchProduct(text, products, { ...opts, limit: 2 });
+  if (!first) return null;
+  if (first.reason !== 'similar') return first;
+  return first.score >= 56 && (!second || first.score - second.score >= 10) ? first : null;
+}
+
+// ---------- Recompra e reposição (#12, #18) ----------
+
+/** Mediana (arredondada); null sem valores. */
+export function median(values: number[]) {
+  if (!values.length) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return Math.round(s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2);
+}
+
+/** Intervalos (dias) entre compras seguidas do mesmo produto; compras no mesmo dia contam como uma. */
+export function purchaseIntervals(dates: string[]) {
+  const days = [...new Set(dates.map((d) => d.slice(0, 10)))].sort();
+  const out: number[] = [];
+  for (let i = 1; i < days.length; i++) out.push(daysBetween(days[i - 1]!, days[i]!));
+  return out.filter((d) => d > 0);
+}
+
+/** Duração aprendida de um produto: mediana das recompras de todas as clientes (com pelo menos 3 recompras). */
+export function learnedDuration(intervals: number[]) {
+  const ok = intervals.filter((d) => d >= 3 && d <= 400);
+  return ok.length >= 3 ? median(ok) : null;
+}
+
+export type RepurchaseSource = 'history' | 'product' | 'category';
+
+/**
+ * Quando a cliente deve precisar do produto de novo.
+ * 1º o intervalo dela (2 compras ou mais); 2º a duração do produto; 3º a da categoria.
+ * Pela duração, a quantidade da última compra estende a previsão (2 unidades duram o dobro).
+ */
+export function repurchaseEstimate(purchases: { date: string; qty: number }[], durations: { product?: number | null; category?: number | null }) {
+  if (!purchases.length) return null;
+  const sorted = [...purchases].sort((a, b) => a.date.localeCompare(b.date));
+  const last = sorted.at(-1)!;
+  const lastDay = last.date.slice(0, 10);
+  const lastQty = sorted.filter((p) => p.date.slice(0, 10) === lastDay).reduce((a, p) => a + p.qty, 0);
+  const own = median(purchaseIntervals(sorted.map((p) => p.date)));
+  let intervalDays: number;
+  let source: RepurchaseSource;
+  if (own !== null && own >= 3) {
+    intervalDays = own;
+    source = 'history';
+  } else if (durations.product && durations.product > 0) {
+    intervalDays = durations.product * Math.max(1, Math.min(lastQty, 6));
+    source = 'product';
+  } else if (durations.category && durations.category > 0) {
+    intervalDays = durations.category * Math.max(1, Math.min(lastQty, 6));
+    source = 'category';
+  } else return null;
+  return { lastDate: lastDay, intervalDays, source, dueDate: plusDays(lastDay, intervalDays), purchases: new Set(sorted.map((p) => p.date.slice(0, 10))).size };
+}
+
+export interface Replenishment {
+  customerId: string;
+  customerName: string;
+  customerPhone: string | null;
+  productId: string;
+  productName: string;
+  brand: string | null;
+  lastDate: string;
+  intervalDays: number;
+  source: RepurchaseSource;
+  dueDate: string;
+  /** Dias até a data prevista (negativo = já passou). */
+  daysLeft: number;
+  purchases: number;
+}
+
+export const REPURCHASE_SOURCE_LABEL: Record<RepurchaseSource, string> = {
+  history: 'pelo intervalo dela',
+  product: 'pela duração do produto',
+  category: 'pela duração da categoria',
+};
+
+export function replenishMessage(r: Pick<Replenishment, 'customerName' | 'productName'>) {
+  return `Oi, ${r.customerName.split(' ')[0]}! Tudo bem? Seu ${r.productName} já deve estar acabando 😊 Quer que eu separe outro pra você?`;
+}
+
+// ---------- Períodos (mês ou ciclo) ----------
+
+export interface Period {
+  from: string;
+  to: string;
+}
+
+/** "2026-12" → 1º e último dia do mês. */
+export function monthPeriod(ym: string): Period {
+  const [y, m] = ym.split('-').map(Number) as [number, number];
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { from: `${ym}-01`, to: `${ym}-${String(last).padStart(2, '0')}` };
+}
+
+/** Período anterior de mesmo tamanho (mês inteiro → mês anterior inteiro). */
+export function previousPeriod(p: Period): Period {
+  if (p.from.endsWith('-01') && monthPeriod(p.from.slice(0, 7)).to === p.to) {
+    const d = new Date(`${p.from}T12:00:00Z`);
+    d.setUTCMonth(d.getUTCMonth() - 1);
+    return monthPeriod(d.toISOString().slice(0, 7));
+  }
+  const len = daysBetween(p.from, p.to) + 1;
+  return { from: plusDays(p.from, -len), to: plusDays(p.from, -1) };
+}
+
+/** Variação em % (null sem base). */
+export const changePct = (now: number, before: number) => (before ? Math.round(((now - before) / Math.abs(before)) * 1000) / 10 : null);
+
+// ---------- Painel consolidado (#11) ----------
+
+export type FunnelStage = 'pending' | 'ordered' | 'arrived' | 'unpaid';
+export const FUNNEL_LABEL: Record<FunnelStage, string> = {
+  pending: 'A pedir',
+  ordered: 'Pedido à marca',
+  arrived: 'Chegou, falta entregar',
+  unpaid: 'Entregue, não pago',
+};
+
+export interface StoreOverview {
+  period: Period;
+  previous: Period;
+  sales: { count: number; revenueCents: number; profitCents: number; costCoveragePct: number; ticketCents: number };
+  previousSales: { count: number; revenueCents: number; profitCents: number; ticketCents: number };
+  byBrand: { brand: string; revenueCents: number; profitCents: number; marginPct: number | null; costCoveragePct: number }[];
+  funnel: { stage: FunnelStage; items: number; cents: number }[];
+}
+
+// ---------- Relatórios (#13) ----------
+
+export interface ReportRow {
+  productId: string | null;
+  name: string;
+  brand: string | null;
+  category: string | null;
+  qty: number;
+  revenueCents: number;
+  /** Lucro dos itens com custo conhecido. */
+  profitCents: number;
+  /** Receita dos itens com custo conhecido (base da margem). */
+  costedRevenueCents: number;
+}
+
+export interface StoreReports {
+  period: Period;
+  products: ReportRow[];
+  byBrand: { brand: string; qty: number; revenueCents: number; profitCents: number; costedRevenueCents: number }[];
+  byCategory: { category: string; qty: number; revenueCents: number; profitCents: number; costedRevenueCents: number }[];
+  customerProducts: { customerId: string; customerName: string; productId: string | null; name: string; brand: string | null; qty: number; revenueCents: number; times: number }[];
+  staleStock: { productId: string; name: string; brand: string | null; stockQty: number; costCents: number | null; valueCents: number; lastSale: string | null; days: number | null }[];
+}
+
+/** Margem de uma linha de relatório (só sobre o que tem custo). */
+export const reportMargin = (r: { profitCents: number; costedRevenueCents: number }) =>
+  r.costedRevenueCents ? Math.round((r.profitCents / r.costedRevenueCents) * 1000) / 10 : null;
+
+/** Linhas → CSV (separador ;, para abrir direto no Excel em português). */
+export function toCsv(header: string[], rows: (string | number | null | undefined)[][]) {
+  const cell = (v: string | number | null | undefined) => {
+    if (v === null || v === undefined) return '';
+    const s = typeof v === 'number' ? String(v).replace('.', ',') : v;
+    return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [header, ...rows].map((r) => r.map(cell).join(';')).join('\r\n');
+}
+
+// ---------- Revista do ciclo (#17) ----------
+
+export interface CatalogPart {
+  part: number;
+  firstPage: number;
+  lastPage: number;
+  status: 'pending' | 'done' | 'error';
+  items: number;
+  error: string | null;
+  hasFile: boolean;
+}
+
+export interface Catalog {
+  id: string;
+  brand: string;
+  brandId: string | null;
+  cycleId: string | null;
+  cycleName: string | null;
+  title: string;
+  fileName: string | null;
+  pages: number;
+  filesKept: boolean;
+  createdAt: string;
+  parts: CatalogPart[];
+  items: number;
+  promos: number;
+  linked: number;
+}
+
+export interface CatalogItem {
+  id: string;
+  catalogId: string;
+  part: number;
+  page: number | null;
+  code: string | null;
+  name: string;
+  size: string | null;
+  priceCents: number | null;
+  regularPriceCents: number | null;
+  discountPct: number | null;
+  promoText: string | null;
+  isPromo: boolean;
+  productId: string | null;
+  productName: string | null;
+  productPriceCents: number | null;
+}
+
+export interface CatalogReadingItem {
+  page: number | null;
+  code: string | null;
+  name: string;
+  size: string | null;
+  priceCents: number | null;
+  regularPriceCents: number | null;
+  discountPct: number | null;
+  promoText: string | null;
+  isPromo: boolean;
+}
+
+/** Páginas por parte enviada à IA (fica bem abaixo de 100 mil tokens por leitura). */
+export const CATALOG_PART_PAGES = 12;
+
+/** Divide N páginas em partes de até `size` páginas (1-based). */
+export function splitPages(pages: number, size = CATALOG_PART_PAGES) {
+  const out: { firstPage: number; lastPage: number }[] = [];
+  for (let first = 1; first <= pages; first += size) out.push({ firstPage: first, lastPage: Math.min(pages, first + size - 1) });
+  return out;
+}
+
+/** Promoção de verdade: preço "de" maior que o "por", % de desconto ou um texto de oferta. */
+export function normalizeCatalogItem(i: CatalogReadingItem): CatalogReadingItem {
+  let { regularPriceCents, discountPct } = i;
+  const { priceCents } = i;
+  if (regularPriceCents !== null && priceCents !== null && regularPriceCents <= priceCents) regularPriceCents = null;
+  if (discountPct === null && regularPriceCents !== null && priceCents !== null) discountPct = Math.round((1 - priceCents / regularPriceCents) * 100);
+  if (discountPct !== null && (discountPct <= 0 || discountPct >= 100)) discountPct = null;
+  const promoText = i.promoText?.trim() || null;
+  const isPromo = i.isPromo || regularPriceCents !== null || discountPct !== null || promoText !== null;
+  return { ...i, regularPriceCents, discountPct, promoText, isPromo };
 }

@@ -2,11 +2,44 @@ import { useQuery } from '@tanstack/react-query';
 import { type ReactNode, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { CHART_SERIES, Card, Empty, Input, Loading, Notice, PageHeader, StatTile, cx, errorMessage, formatDate, formatMonth, whatsappLink } from '@familia/ui';
-import { PAYMENT_LABEL, formatBRL } from '../../shared';
+import { CHART_SERIES, Card, Empty, Loading, Notice, PageHeader, Pill, StatTile, cx, errorMessage, formatDate, formatMonth, whatsappLink } from '@familia/ui';
+import { FUNNEL_LABEL, PAYMENT_LABEL, type StoreOverview, changePct, formatBRL, replenishMessage } from '../../shared';
 import { addDays, todayBR } from '../api';
-import { BrandDot, NO_BRAND, brandColor } from '../brands';
+import { BrandDot, NO_BRAND, brandColor, useBrands } from '../brands';
 import { useBiz } from '../context';
+import { type PeriodChoice, PeriodPicker, thisMonth, useCycles } from '../period';
+import { dueText } from '../replenish';
+
+/** "+12%" / "−5%" comparado ao período anterior. */
+function Change({ now, before }: { now: number; before: number }) {
+  const pct = changePct(now, before);
+  if (pct === null) return null;
+  return (
+    <span className={cx('font-semibold', pct >= 0 ? 'text-success-ink' : 'text-danger')}>
+      {pct >= 0 ? '▲' : '▼'} {Math.abs(pct).toLocaleString('pt-BR')}%
+    </span>
+  );
+}
+
+/** Funil das encomendas das clientes: a pedir → na marca → chegou → entregue sem pagar. */
+function Funnel({ rows }: { rows: StoreOverview['funnel'] }) {
+  const to: Record<string, string> = { pending: '/loja/pedidos?aba=pedir', ordered: '/loja/pedidos?aba=marca', arrived: '/loja/pedidos?aba=entregar', unpaid: '/loja/receber' };
+  return (
+    <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {rows.map((r, i) => (
+        <li key={r.stage}>
+          <Link to={to[r.stage]!} className="flex h-full flex-col gap-1 rounded-xl border border-line bg-page/60 p-3 hover:border-accent">
+            <span className="text-xs text-muted">
+              {i + 1}. {FUNNEL_LABEL[r.stage]}
+            </span>
+            <strong className="text-lg text-ink tabular-nums">{r.items}</strong>
+            <span className="text-xs text-ink-2 tabular-nums">{r.cents ? formatBRL(r.cents) : '—'}</span>
+          </Link>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 const compactBRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact', maximumFractionDigits: 1 });
 
@@ -108,12 +141,16 @@ function TodoList({ items }: { items: Todo[] }) {
 export function Dashboard() {
   const { api, key, business, canWrite } = useBiz();
   const today = todayBR();
-  const [month, setMonth] = useState(today.slice(0, 7));
+  // Período do painel: mês (padrão) ou ciclo de uma marca. Fiado, boletos, estoque e aniversários seguem o mês do fim do período.
+  const [period, setPeriod] = useState<PeriodChoice>(thisMonth);
+  const month = period.to.slice(0, 7);
   const d = useQuery({ queryKey: [...key, 'dashboard', month], queryFn: () => api.dashboard(month) });
+  const ov = useQuery({ queryKey: [...key, 'overview', period.from, period.to], queryFn: () => api.overview(period.from, period.to) });
+  const replenish = useQuery({ queryKey: [...key, 'replenishment', 'all'], queryFn: () => api.replenishment() });
+  const cycles = useCycles();
+  const { all: brandList } = useBrands();
   const openSales = useQuery({ queryKey: [...key, 'sales', 'open'], queryFn: () => api.sales({ status: 'open' }) });
   const openBills = useQuery({ queryKey: [...key, 'payables', 'open'], queryFn: () => api.payables('open') });
-  const monthSales = useQuery({ queryKey: [...key, 'sales', 'month', month], queryFn: () => api.sales({ month }) });
-  const products = useQuery({ queryKey: [...key, 'products'], queryFn: api.products });
   const orders = useQuery({ queryKey: [...key, 'orders'], queryFn: () => api.orders() });
   const data = d.data;
 
@@ -177,6 +214,29 @@ export function Dashboard() {
         action: 'Pedir',
       });
     }
+    // Ciclo fechando: pedido à marca até a data limite.
+    for (const c of cycles.filter((x) => x.orderDeadline && x.orderDeadline >= today && x.orderDeadline <= addDays(today, 3))) {
+      out.push({
+        key: `ciclo-${c.id}`,
+        tone: c.orderDeadline === today ? 'danger' : 'warn',
+        title: `Fechar o pedido ${c.brand} · ${c.name}`,
+        sub: c.orderDeadline === today ? 'o prazo é hoje' : `até ${formatDate(c.orderDeadline)}`,
+        to: '/loja/pedidos?aba=pedir',
+        action: 'Pedir',
+      });
+    }
+    // Reposição: quem deve estar precisando de novo (os 5 mais urgentes).
+    for (const r of (replenish.data ?? []).slice(0, 5)) {
+      out.push({
+        key: `repor-${r.customerId}-${r.productId}`,
+        tone: 'accent',
+        title: `Oferecer ${r.productName} a ${r.customerName}`,
+        sub: dueText(r.daysLeft),
+        href: whatsappLink(r.customerPhone, replenishMessage(r)),
+        to: `/loja/clientes/${r.customerId}?aba=reposicao`,
+        action: r.customerPhone ? 'WhatsApp' : 'Ver',
+      });
+    }
     if (data && month === today.slice(0, 7)) {
       const day = Number(today.slice(8));
       for (const c of data.birthdays) {
@@ -206,25 +266,15 @@ export function Dashboard() {
         });
     }
     return out;
-  }, [openSales.data, openBills.data, orders.data, data, month, today]);
+  }, [openSales.data, openBills.data, orders.data, data, month, today, cycles, replenish.data]);
 
-  // Vendas do mês por marca (a marca do produto vendido; avulso e sem marca juntos).
+  // Vendas por marca no período, com lucro e margem (a marca do produto vendido; avulso e sem marca juntos).
+  const o = ov.data;
   const byBrand = useMemo(() => {
-    const brandOf = new Map((products.data ?? []).map((p) => [p.id, p.brand]));
-    const map = new Map<string, number>();
-    for (const s of monthSales.data ?? []) {
-      if (s.status === 'canceled' || !s.subtotalCents) continue;
-      // O desconto da venda é repartido entre os itens na proporção do valor.
-      const factor = s.totalCents / s.subtotalCents;
-      for (const i of s.items) {
-        const brand = (i.productId && brandOf.get(i.productId)) || NO_BRAND;
-        map.set(brand, (map.get(brand) ?? 0) + Math.round(i.totalCents * factor));
-      }
-    }
-    const rows = [...map].map(([brand, cents]) => ({ brand, cents })).sort((a, b) => b.cents - a.cents);
-    const max = Math.max(1, ...rows.map((r) => r.cents));
-    return rows.map((r) => ({ ...r, pct: Math.round((r.cents / max) * 100) }));
-  }, [products.data, monthSales.data]);
+    const rows = o?.byBrand ?? [];
+    const max = Math.max(1, ...rows.map((r) => r.revenueCents));
+    return rows.map((r) => ({ ...r, pct: Math.round((r.revenueCents / max) * 100) }));
+  }, [o]);
 
   return (
     <>
@@ -233,7 +283,7 @@ export function Dashboard() {
         title={business.name}
         actions={
           <>
-            <Input type="month" className="w-auto" value={month} onChange={(e) => setMonth(e.target.value || today.slice(0, 7))} aria-label="Mês" />
+            <PeriodPicker value={period} onChange={(p) => setPeriod(p ?? thisMonth())} />
             {canWrite && (
               <span className="hidden gap-2 lg:flex">
                 <Link to="/loja/vender" className="inline-flex items-center rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-ink hover:brightness-110">
@@ -248,16 +298,29 @@ export function Dashboard() {
         }
       />
       {d.isError && <Notice tone="error">{errorMessage(d.error)}</Notice>}
-      {!data ? (
+      {!data || !o ? (
         <Loading />
       ) : (
         <>
           <div className="mb-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-            <StatTile label={`Vendas em ${formatMonth(month)}`} value={formatBRL(data.sales.revenueCents)} sub={`${data.sales.count} vendas · ticket ${formatBRL(data.sales.ticketCents)}`} />
+            <StatTile
+              label={`Vendas · ${period.label}`}
+              value={formatBRL(o.sales.revenueCents)}
+              sub={
+                <>
+                  {o.sales.count} vendas · ticket {formatBRL(o.sales.ticketCents)} <Change now={o.sales.revenueCents} before={o.previousSales.revenueCents} />
+                </>
+              }
+            />
             <StatTile
               label="Lucro bruto"
-              value={formatBRL(data.sales.profitCents)}
-              sub={data.sales.costCoveragePct < 100 ? `Só ${data.sales.costCoveragePct}% das vendas têm custo` : 'Preço − custo dos produtos'}
+              value={formatBRL(o.sales.profitCents)}
+              sub={
+                <>
+                  {o.sales.costCoveragePct < 100 ? `Só ${o.sales.costCoveragePct}% das vendas têm custo` : 'Preço − custo dos produtos'}{' '}
+                  <Change now={o.sales.profitCents} before={o.previousSales.profitCents} />
+                </>
+              }
             />
             <StatTile
               label="A receber (fiado)"
@@ -283,10 +346,8 @@ export function Dashboard() {
             <Card title="Para hoje">
               {openSales.isLoading || openBills.isLoading ? <Loading /> : <TodoList items={todos} />}
             </Card>
-            <Card title={`Vendas por marca · ${formatMonth(month)}`}>
-              {monthSales.isLoading || products.isLoading ? (
-                <Loading />
-              ) : byBrand.length ? (
+            <Card title={`Vendas por marca · ${period.label}`}>
+              {byBrand.length ? (
                 <ul className="grid gap-3">
                   {byBrand.map((b) => (
                     <li key={b.brand} className="grid gap-1.5">
@@ -295,28 +356,37 @@ export function Dashboard() {
                           <BrandDot brand={b.brand === NO_BRAND ? null : b.brand} />
                           {b.brand}
                         </span>
-                        <span className="font-semibold text-ink tabular-nums">{formatBRL(b.cents)}</span>
+                        <span className="font-semibold text-ink tabular-nums">{formatBRL(b.revenueCents)}</span>
                       </span>
                       <span aria-hidden className="h-2 overflow-hidden rounded-full bg-card-2">
-                        <span className="block h-full rounded-full" style={{ width: `${b.pct}%`, background: brandColor(b.brand === NO_BRAND ? null : b.brand) }} />
+                        <span className="block h-full rounded-full" style={{ width: `${b.pct}%`, background: brandColor(b.brand === NO_BRAND ? null : b.brand, brandList) }} />
+                      </span>
+                      <span className="text-xs text-muted">
+                        lucro {formatBRL(b.profitCents)}
+                        {b.marginPct !== null && ` · margem ${b.marginPct.toLocaleString('pt-BR')}%`}
+                        {b.costCoveragePct < 100 && ` · ${b.costCoveragePct}% com custo`}
                       </span>
                     </li>
                   ))}
                 </ul>
               ) : (
-                <Empty>Sem vendas no mês.</Empty>
+                <Empty>Sem vendas no período.</Empty>
               )}
-              {data.byMethod.length > 0 && (
+              {data.byMethod.length > 0 && period.value === 'month' && (
                 <p className="mt-4 text-xs text-muted">{data.byMethod.map((m) => `${PAYMENT_LABEL[m.method]} ${formatBRL(m.totalCents)}`).join(' · ')}</p>
               )}
             </Card>
           </div>
 
+          <Card title="Encomendas das clientes" className="mb-5" actions={<Pill>agora</Pill>}>
+            <Funnel rows={o.funnel} />
+          </Card>
+
           <div className="mb-5 grid gap-5 xl:grid-cols-[1.4fr_1fr]">
             <Card title="Caixa previsto">
               <CashflowChart rows={data.cashflow} />
             </Card>
-            <Card title="Mais vendidos no mês">
+            <Card title={`Mais vendidos em ${formatMonth(month)}`}>
               {data.topProducts.length ? (
                 <ol className="grid gap-2 text-sm">
                   {data.topProducts.map((p, i) => (

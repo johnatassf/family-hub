@@ -2,7 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Button, Card, Empty, Input, Loading, Notice, PageHeader, Pill, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, whatsappLink } from '@familia/ui';
+import { Button, Card, Empty, Input, Loading, Notice, PageHeader, Pill, Select, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, whatsappLink } from '@familia/ui';
 import { type BrandOrder, ORDER_STATUS_LABEL, type OrderItem, type OrderStatus, formatBRL } from '../../shared';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
@@ -72,7 +72,16 @@ export function Orders() {
     queryKey: [...key, 'brand-orders'],
     queryFn: api.brandOrders,
   });
-  const all = (items.data ?? []).filter((i) => matchesSearch(search, i.description, i.customerName, i.code, i.brand));
+  // Filtros por marca e por ciclo (o ciclo vem sozinho do ciclo vigente da marca quando o pedido é criado).
+  const [brand, setBrand] = useState('');
+  const [cycle, setCycle] = useState('');
+  const brandsIn = [...new Set((items.data ?? []).map((i) => i.brand).filter((b): b is string => Boolean(b)))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const cyclesIn = [...new Set((items.data ?? []).filter((i) => !brand || i.brand === brand).map((i) => i.cycle).filter((c): c is string => Boolean(c)))].sort((a, b) =>
+    b.localeCompare(a, 'pt-BR', { numeric: true }),
+  );
+  const all = (items.data ?? []).filter(
+    (i) => (!brand || i.brand === brand) && (!cycle || i.cycle === cycle) && matchesSearch(search, i.description, i.customerName, i.code, i.brand),
+  );
 
   const patch = useMutation({
     mutationFn: ({ id, status }: { id: string; status: 'pending' | 'unavailable' | 'canceled' }) => api.updateOrderItem(id, { status }),
@@ -146,7 +155,27 @@ export function Orders() {
           ]}
         />
         {aba !== 'marca' && (
-          <Input type="search" className="w-full sm:max-w-md" placeholder="Buscar item, cliente ou código" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar nos pedidos" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Input type="search" className="w-full sm:max-w-md" placeholder="Buscar item, cliente ou código" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar nos pedidos" />
+            {brandsIn.length > 1 && (
+              <Select aria-label="Marca" value={brand} onChange={(e) => (setBrand(e.target.value), setCycle(''))}>
+                <option value="">Todas as marcas</option>
+                {brandsIn.map((b) => (
+                  <option key={b}>{b}</option>
+                ))}
+              </Select>
+            )}
+            {cyclesIn.length > 0 && (
+              <Select aria-label="Ciclo" value={cycle} onChange={(e) => setCycle(e.target.value)}>
+                <option value="">Todos os ciclos</option>
+                {cyclesIn.map((c) => (
+                  <option key={c} value={c}>
+                    {/^\d+$/.test(c) ? `Ciclo ${c}` : c}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
         )}
       </div>
 

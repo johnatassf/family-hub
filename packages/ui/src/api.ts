@@ -39,14 +39,19 @@ export const onApiError = (fn: Listener) => {
   };
 };
 
-export async function apiFetch<T>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+/** Chamada à API. `file`: envia o arquivo como está (foto, PDF), sem JSON. `blob`: devolve o arquivo da resposta. */
+export async function apiFetch<T>(
+  path: string,
+  opts: { method?: string; body?: unknown; file?: Blob; blob?: boolean; signal?: AbortSignal } = {},
+): Promise<T> {
   const headers: Record<string, string> = {};
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (opts.file) headers['Content-Type'] = opts.file.type || 'application/octet-stream';
+  else if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   if (activeHousehold) headers[HOUSEHOLD_HEADER] = activeHousehold;
   const res = await fetch(path, {
     method: opts.method ?? 'GET',
     headers,
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    body: opts.file ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)),
     credentials: 'same-origin',
     signal: opts.signal,
   });
@@ -61,6 +66,7 @@ export async function apiFetch<T>(path: string, opts: { method?: string; body?: 
     for (const fn of listeners) fn(error);
     throw error;
   }
+  if (opts.blob) return (await res.blob()) as T;
   const type = res.headers.get('content-type') ?? '';
   return (type.includes('application/json') ? await res.json() : await res.text()) as T;
 }

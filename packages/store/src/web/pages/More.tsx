@@ -47,7 +47,9 @@ export function More() {
           sub={d ? `${formatBRL(d.payable.next30Cents)} nos próximos 30 dias` : 'O que pagar para as marcas'}
           badge={d && d.payable.overdueCents > 0 ? <Pill tone="danger">vencido</Pill> : undefined}
         />
-        <Tile to="/loja/config" title="Configurações" sub="Tema, quem tem acesso e a loja" />
+        <Tile to="/loja/revistas" title="Revistas" sub="PDF do ciclo lido pela IA: promoções e preços" />
+        <Tile to="/loja/relatorios" title="Relatórios" sub="Por produto, marca, cliente e estoque parado" />
+        <Tile to="/loja/config" title="Configurações" sub="Marcas, ciclos, reposição, tema e acesso" />
       </div>
     </>
   );

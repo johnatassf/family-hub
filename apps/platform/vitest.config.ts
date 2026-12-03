@@ -18,6 +18,7 @@ export default defineConfig(async () => {
             DEV_EMAIL_OUTBOX: 'true',
             REQUIRE_ADMIN_2FA: 'true',
             ALLOW_OPEN_SIGNUP: 'false',
+            STORE_AI_FAKE: 'true',
           },
         },
       }),

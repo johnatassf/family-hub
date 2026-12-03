@@ -14,8 +14,12 @@ import {
   type StoreDashboard,
   buildableKits,
   kitCost,
+  learnedDuration,
+  purchaseIntervals,
 } from '../shared';
 import { type BizCtx, canWrite, isBizOwner, todayBR } from './access';
+import { ensureBrands, resolveBrand } from './brands';
+import { type FilesEnv, deleteBusinessFiles } from './files';
 
 const addMonthsYm = (ym: string, k: number) => {
   const [y, m] = ym.split('-').map(Number) as [number, number];
@@ -43,6 +47,7 @@ export async function createBusiness(db: D1Database, ctx: RequestCtx, name: stri
     db.prepare(`INSERT INTO biz_businesses (id, household_id, owner_user_id, name, kind, created_at) VALUES (?, ?, ?, ?, 'gift_shop', ?)`).bind(id, ctx.householdId, ctx.userId, name, now),
     db.prepare(`INSERT INTO biz_members (business_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)`).bind(id, ctx.userId, now),
   ]);
+  await ensureBrands(db, id);
   await audit(db, { householdId: ctx.householdId, userId: ctx.userId, action: 'store.business_created', target: id, details: { name } });
   return { id };
 }
@@ -51,12 +56,13 @@ export async function createBusiness(db: D1Database, ctx: RequestCtx, name: stri
  * Exclui a loja e tudo dela (produtos, kits, clientes, vendas, recebimentos, estoque, boletos e acessos — por
  * cascata no banco). Só a dona(o), digitando o nome da loja para confirmar. Não dá para desfazer.
  */
-export async function deleteBusiness(db: D1Database, biz: BizCtx, householdId: string, confirmName: string) {
+export async function deleteBusiness(db: D1Database, biz: BizCtx, householdId: string, confirmName: string, files?: FilesEnv) {
   isBizOwner(biz);
   const row = await db.prepare(`SELECT name FROM biz_businesses WHERE id = ?`).bind(biz.businessId).first<{ name: string }>();
   if (!row) return fail(404, 'NOT_FOUND', 'Empresa não encontrada.');
   if (confirmName.trim() !== row.name.trim()) fail(400, 'VALIDATION', 'Para confirmar, digite o nome da loja exatamente como aparece.');
   await db.prepare(`DELETE FROM biz_businesses WHERE id = ?`).bind(biz.businessId).run();
+  if (files) await deleteBusinessFiles(files, biz.businessId);
   await audit(db, { householdId, userId: biz.userId, action: 'store.business_deleted', target: biz.businessId, details: { name: row.name } });
 }
 
@@ -98,6 +104,7 @@ interface ProductRow {
   kind: ProductKind;
   name: string;
   brand: string | null;
+  brand_id: string | null;
   category: string | null;
   sku: string | null;
   cost_cents: number | null;
@@ -106,6 +113,10 @@ interface ProductRow {
   min_stock: number | null;
   active: number;
   notes: string | null;
+  size: string | null;
+  photo_key: string | null;
+  needs_review: number;
+  duration_days: number | null;
   sold30: number | null;
 }
 
@@ -114,6 +125,7 @@ const toProduct = (r: ProductRow): Product => ({
   kind: r.kind,
   name: r.name,
   brand: r.brand,
+  brandId: r.brand_id,
   category: r.category,
   sku: r.sku,
   costCents: r.cost_cents,
@@ -122,12 +134,18 @@ const toProduct = (r: ProductRow): Product => ({
   minStock: r.min_stock,
   active: Boolean(r.active),
   notes: r.notes,
+  size: r.size,
+  hasPhoto: Boolean(r.photo_key),
+  needsReview: Boolean(r.needs_review),
+  durationDays: r.duration_days,
   soldLast30: r.sold30 ?? 0,
 });
 
 export async function listProducts(db: D1Database, biz: BizCtx): Promise<Product[]> {
+  const today = todayBR();
   const since = new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10);
-  const [products, comps] = await db.batch([
+  const recent = new Date(Date.now() - 30 * 86400_000).toISOString();
+  const [products, comps, aliases, promos, buys] = await db.batch([
     db
       .prepare(
         `SELECT p.*, (SELECT SUM(i.qty) FROM biz_sale_items i JOIN biz_sales s ON s.id = i.sale_id
@@ -142,16 +160,58 @@ export async function listProducts(db: D1Database, biz: BizCtx): Promise<Product
           WHERE kit.business_id = ? ORDER BY c.name`,
       )
       .bind(biz.businessId),
+    db.prepare(`SELECT product_id, alias FROM biz_product_aliases WHERE business_id = ? ORDER BY created_at`).bind(biz.businessId),
+    // Oferta da revista em vigor: do ciclo atual (ou de uma revista sem ciclo dos últimos 30 dias); a mais nova vence.
+    db
+      .prepare(
+        `SELECT i.product_id, i.price_cents, i.regular_price_cents, i.discount_pct, i.promo_text, i.page, c.title
+           FROM biz_catalog_items i JOIN biz_catalogs c ON c.id = i.catalog_id LEFT JOIN biz_cycles y ON y.id = c.cycle_id
+          WHERE i.business_id = ? AND i.product_id IS NOT NULL AND i.is_promo = 1
+            AND ((y.id IS NOT NULL AND y.start_date <= ? AND y.end_date >= ?) OR (y.id IS NULL AND c.created_at >= ?))
+          ORDER BY c.created_at`,
+      )
+      .bind(biz.businessId, today, today, recent),
+    // Compras por cliente e produto, para a duração aprendida (#18).
+    db
+      .prepare(
+        `SELECT i.product_id, s.customer_id, s.date FROM biz_sale_items i JOIN biz_sales s ON s.id = i.sale_id
+          WHERE s.business_id = ? AND s.status <> 'canceled' AND s.customer_id IS NOT NULL AND i.product_id IS NOT NULL`,
+      )
+      .bind(biz.businessId),
   ]);
   type CompRow = { kit_id: string; component_id: string; qty: number; name: string; cost_cents: number | null; stock_qty: number | null };
   const byKit = new Map<string, CompRow[]>();
   for (const c of comps!.results as CompRow[]) byKit.set(c.kit_id, [...(byKit.get(c.kit_id) ?? []), c]);
+  const aliasBy = new Map<string, string[]>();
+  for (const a of aliases!.results as { product_id: string; alias: string }[]) aliasBy.set(a.product_id, [...(aliasBy.get(a.product_id) ?? []), a.alias]);
+  type PromoRow = { product_id: string; price_cents: number | null; regular_price_cents: number | null; discount_pct: number | null; promo_text: string | null; page: number | null; title: string };
+  const promoBy = new Map<string, NonNullable<Product['promo']>>();
+  for (const r of promos!.results as PromoRow[]) {
+    promoBy.set(r.product_id, { priceCents: r.price_cents, regularPriceCents: r.regular_price_cents, discountPct: r.discount_pct, promoText: r.promo_text, catalogTitle: r.title, page: r.page });
+  }
+  const learned = learnedDurations(buys!.results as { product_id: string; customer_id: string; date: string }[]);
   return (products!.results as ProductRow[]).map((r) => {
-    const p = toProduct(r);
+    const p: Product = { ...toProduct(r), aliases: aliasBy.get(r.id) ?? [], promo: promoBy.get(r.id) ?? null, learnedDays: learned.get(r.id) ?? null };
     if (p.kind !== 'kit') return p;
     const components = (byKit.get(p.id) ?? []).map((c) => ({ componentId: c.component_id, name: c.name, qty: c.qty, costCents: c.cost_cents, stockQty: c.stock_qty }));
     return { ...p, components, costCents: components.length ? kitCost(components) : null, buildable: buildableKits(components) };
   });
+}
+
+/** Duração aprendida de cada produto: mediana das recompras de todas as clientes (#18). */
+export function learnedDurations(rows: { product_id: string; customer_id: string; date: string }[]) {
+  const dates = new Map<string, Map<string, string[]>>();
+  for (const r of rows) {
+    const byCustomer = dates.get(r.product_id) ?? new Map<string, string[]>();
+    byCustomer.set(r.customer_id, [...(byCustomer.get(r.customer_id) ?? []), r.date]);
+    dates.set(r.product_id, byCustomer);
+  }
+  const out = new Map<string, number>();
+  for (const [pid, byCustomer] of dates) {
+    const d = learnedDuration([...byCustomer.values()].flatMap((ds) => purchaseIntervals(ds)));
+    if (d !== null) out.set(pid, d);
+  }
+  return out;
 }
 
 export interface ProductInput {
@@ -166,21 +226,38 @@ export interface ProductInput {
   minStock?: number | null;
   active?: boolean;
   notes?: string | null;
+  size?: string | null;
+  durationDays?: number | null;
+  needsReview?: boolean;
+}
+
+/** Código da marca é único dentro da marca (dois produtos Natura não podem ter o mesmo código). */
+async function checkCode(db: D1Database, businessId: string, code: string | null | undefined, brandId: string | null, exceptId?: string) {
+  const c = code?.trim();
+  if (!c) return;
+  const other = await db
+    .prepare(`SELECT name FROM biz_products WHERE business_id = ? AND sku = ? AND COALESCE(brand_id, '') = ? AND id <> ? LIMIT 1`)
+    .bind(businessId, c, brandId ?? '', exceptId ?? '')
+    .first<{ name: string }>();
+  if (other) fail(409, 'CONFLICT', `O código ${c} já é do produto “${other.name}”. Para juntar os dois, use “Juntar com…”.`);
 }
 
 export async function createProduct(db: D1Database, biz: BizCtx, p: ProductInput) {
   canWrite(biz);
+  const brand = await resolveBrand(db, biz.businessId, p.brand);
+  await checkCode(db, biz.businessId, p.sku, brand?.id ?? null);
   const id = newId();
   const now = nowIso();
   await db
     .prepare(
-      `INSERT INTO biz_products (id, business_id, kind, name, brand, category, sku, cost_cents, price_cents, stock_qty, min_stock, active, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+      `INSERT INTO biz_products (id, business_id, kind, name, brand, brand_id, category, sku, cost_cents, price_cents, stock_qty, min_stock, active, notes, size, duration_days, needs_review, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
-      id, biz.businessId, p.kind, p.name, p.brand ?? null, p.category ?? null, p.sku ?? null,
+      id, biz.businessId, p.kind, p.name, brand?.name ?? null, brand?.id ?? null, p.category ?? null, p.sku?.trim() || null,
       p.kind === 'kit' ? null : (p.costCents ?? null), p.priceCents ?? null,
-      p.kind === 'kit' ? null : (p.stockQty ?? null), p.kind === 'kit' ? null : (p.minStock ?? null), p.notes ?? null, now, now,
+      p.kind === 'kit' ? null : (p.stockQty ?? null), p.kind === 'kit' ? null : (p.minStock ?? null), p.notes ?? null,
+      p.size?.trim() || null, p.durationDays ?? null, p.needsReview ? 1 : 0, now, now,
     )
     .run();
   if (p.kind !== 'kit' && p.stockQty) {
@@ -189,17 +266,23 @@ export async function createProduct(db: D1Database, biz: BizCtx, p: ProductInput
   return { id };
 }
 
-async function ownProduct(db: D1Database, biz: BizCtx, id: string) {
-  const row = await db.prepare(`SELECT kind, stock_qty, cost_cents FROM biz_products WHERE id = ? AND business_id = ?`).bind(id, biz.businessId).first<{ kind: ProductKind; stock_qty: number | null; cost_cents: number | null }>();
+export async function ownProduct(db: D1Database, biz: BizCtx, id: string) {
+  const row = await db
+    .prepare(`SELECT kind, name, sku, brand_id, stock_qty, cost_cents FROM biz_products WHERE id = ? AND business_id = ?`)
+    .bind(id, biz.businessId)
+    .first<{ kind: ProductKind; name: string; sku: string | null; brand_id: string | null; stock_qty: number | null; cost_cents: number | null }>();
   if (!row) fail(404, 'NOT_FOUND', 'Produto não encontrado.');
   return row!;
 }
 
+/**
+ * Edita o produto. Salvar pela tela confirma o cadastro: some o "a revisar" (a não ser que venha needsReview).
+ */
 export async function updateProduct(db: D1Database, biz: BizCtx, id: string, p: Partial<ProductInput>) {
   canWrite(biz);
   const cur = await ownProduct(db, biz, id);
   const cols: Record<string, string> = {
-    name: 'name', brand: 'brand', category: 'category', sku: 'sku', costCents: 'cost_cents', priceCents: 'price_cents', minStock: 'min_stock', notes: 'notes',
+    name: 'name', category: 'category', costCents: 'cost_cents', priceCents: 'price_cents', minStock: 'min_stock', notes: 'notes', durationDays: 'duration_days',
   };
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
@@ -209,11 +292,29 @@ export async function updateProduct(db: D1Database, biz: BizCtx, id: string, p: 
     sets.push(`${c} = ?`);
     params.push(v as string | number | null);
   }
+  let brandId = cur.brand_id;
+  if (p.brand !== undefined) {
+    const brand = await resolveBrand(db, biz.businessId, p.brand);
+    brandId = brand?.id ?? null;
+    sets.push('brand = ?', 'brand_id = ?');
+    params.push(brand?.name ?? null, brandId);
+  }
+  if (p.sku !== undefined) {
+    sets.push('sku = ?');
+    params.push(p.sku?.trim() || null);
+  }
+  if (p.sku !== undefined || p.brand !== undefined) await checkCode(db, biz.businessId, p.sku === undefined ? cur.sku : p.sku, brandId, id);
+  if (p.size !== undefined) {
+    sets.push('size = ?');
+    params.push(p.size?.trim() || null);
+  }
   if (p.active !== undefined) {
     sets.push('active = ?');
     params.push(p.active ? 1 : 0);
   }
-  if (!sets.length) fail(400, 'VALIDATION', 'Nenhuma alteração.');
+  if (!sets.length && p.needsReview === undefined) fail(400, 'VALIDATION', 'Nenhuma alteração.');
+  sets.push('needs_review = ?');
+  params.push(p.needsReview ? 1 : 0);
   await db.prepare(`UPDATE biz_products SET ${sets.join(', ')}, updated_at = ? WHERE id = ?`).bind(...params, nowIso(), id).run();
 }
 
@@ -264,22 +365,73 @@ export async function moveStock(db: D1Database, biz: BizCtx, id: string, input: 
 
 // ---------- Clientes ----------
 
-export async function listCustomers(db: D1Database, biz: BizCtx): Promise<Customer[]> {
+/**
+ * Clientes com o total comprado, o que devem e a última compra. Com período (mês ou ciclo) e marca:
+ * quanto cada uma comprou ali (itens da marca, com o desconto da venda repartido) e quantas unidades.
+ */
+export async function listCustomers(db: D1Database, biz: BizCtx, f: { from?: string; to?: string; brand?: string } = {}): Promise<Customer[]> {
+  const [base, orders, period] = await db.batch([
+    db
+      .prepare(
+        `SELECT c.id, c.name, c.phone, c.birthday, c.notes,
+                COALESCE(SUM(CASE WHEN s.status = 'open' THEN s.total_cents - COALESCE(p.paid, 0) END), 0) AS balanceCents,
+                COALESCE(SUM(CASE WHEN s.status <> 'canceled' THEN s.total_cents END), 0) AS totalSpentCents,
+                MAX(CASE WHEN s.status <> 'canceled' THEN s.date END) AS lastPurchase,
+                COUNT(CASE WHEN s.status = 'open' THEN 1 END) AS openSales,
+                COUNT(CASE WHEN s.status <> 'canceled' THEN 1 END) AS purchases
+           FROM biz_customers c
+           LEFT JOIN biz_sales s ON s.customer_id = c.id
+           LEFT JOIN (SELECT sale_id, SUM(amount_cents) AS paid FROM biz_payments GROUP BY sale_id) p ON p.sale_id = s.id
+          WHERE c.business_id = ? GROUP BY c.id ORDER BY c.name COLLATE NOCASE`,
+      )
+      .bind(biz.businessId),
+    db
+      .prepare(`SELECT customer_id, COUNT(*) AS n FROM biz_order_items WHERE business_id = ? AND customer_id IS NOT NULL AND status IN ('pending', 'ordered', 'arrived', 'unavailable') GROUP BY customer_id`)
+      .bind(biz.businessId),
+    db
+      .prepare(
+        `SELECT s.customer_id, ROUND(SUM(i.total_cents * (CAST(s.total_cents AS REAL) / NULLIF(s.subtotal_cents, 0)))) AS cents, SUM(i.qty) AS qty
+           FROM biz_sale_items i JOIN biz_sales s ON s.id = i.sale_id LEFT JOIN biz_products pr ON pr.id = i.product_id
+          WHERE s.business_id = ? AND s.status <> 'canceled' AND s.customer_id IS NOT NULL AND s.date >= ? AND s.date <= ?
+            AND (? = '' OR pr.brand = ?)
+          GROUP BY s.customer_id`,
+      )
+      .bind(biz.businessId, f.from ?? '0000-00-00', f.to ?? '9999-12-31', f.brand ?? '', f.brand ?? ''),
+  ]);
+  const openBy = new Map((orders!.results as { customer_id: string; n: number }[]).map((r) => [r.customer_id, r.n]));
+  const periodBy = new Map((period!.results as { customer_id: string; cents: number | null; qty: number }[]).map((r) => [r.customer_id, r]));
+  const withPeriod = Boolean(f.from || f.to || f.brand);
+  return (base!.results as Customer[]).map((c) => ({
+    ...c,
+    openOrders: openBy.get(c.id) ?? 0,
+    ...(withPeriod ? { periodSpentCents: periodBy.get(c.id)?.cents ?? 0, periodItems: periodBy.get(c.id)?.qty ?? 0 } : {}),
+  }));
+}
+
+/**
+ * Junta clientes duplicadas: vendas, fiado (vai junto com a venda) e encomendas passam para `intoId`;
+ * telefone, aniversário e observações vazios no destino são completados. A duplicada some.
+ */
+export async function mergeCustomers(db: D1Database, biz: BizCtx, fromId: string, intoId: string) {
+  canWrite(biz);
+  if (fromId === intoId) fail(400, 'VALIDATION', 'Escolha outra cliente para juntar.');
   const { results } = await db
-    .prepare(
-      `SELECT c.id, c.name, c.phone, c.birthday, c.notes,
-              COALESCE(SUM(CASE WHEN s.status = 'open' THEN s.total_cents - COALESCE(p.paid, 0) END), 0) AS balanceCents,
-              COALESCE(SUM(CASE WHEN s.status <> 'canceled' THEN s.total_cents END), 0) AS totalSpentCents,
-              MAX(CASE WHEN s.status <> 'canceled' THEN s.date END) AS lastPurchase,
-              COUNT(CASE WHEN s.status = 'open' THEN 1 END) AS openSales
-         FROM biz_customers c
-         LEFT JOIN biz_sales s ON s.customer_id = c.id
-         LEFT JOIN (SELECT sale_id, SUM(amount_cents) AS paid FROM biz_payments GROUP BY sale_id) p ON p.sale_id = s.id
-        WHERE c.business_id = ? GROUP BY c.id ORDER BY c.name COLLATE NOCASE`,
-    )
-    .bind(biz.businessId)
-    .all<Customer>();
-  return results;
+    .prepare(`SELECT id, phone, birthday, notes FROM biz_customers WHERE business_id = ? AND id IN (?, ?)`)
+    .bind(biz.businessId, fromId, intoId)
+    .all<{ id: string; phone: string | null; birthday: string | null; notes: string | null }>();
+  const from = results.find((r) => r.id === fromId);
+  const into = results.find((r) => r.id === intoId);
+  if (!from || !into) return fail(404, 'NOT_FOUND', 'Cliente não encontrado.');
+  const now = nowIso();
+  const notes = [into.notes, from.notes].filter(Boolean).join(' · ') || null;
+  await db.batch([
+    db.prepare(`UPDATE biz_sales SET customer_id = ?, updated_at = ? WHERE customer_id = ? AND business_id = ?`).bind(intoId, now, fromId, biz.businessId),
+    db.prepare(`UPDATE biz_order_items SET customer_id = ?, updated_at = ? WHERE customer_id = ? AND business_id = ?`).bind(intoId, now, fromId, biz.businessId),
+    db
+      .prepare(`UPDATE biz_customers SET phone = COALESCE(phone, ?), birthday = COALESCE(birthday, ?), notes = ?, updated_at = ? WHERE id = ?`)
+      .bind(from.phone, from.birthday, notes, now, intoId),
+    db.prepare(`DELETE FROM biz_customers WHERE id = ?`).bind(fromId),
+  ]);
 }
 
 export interface CustomerInput {
@@ -430,12 +582,25 @@ interface SaleRow {
   notes: string | null;
 }
 
-export async function listSales(db: D1Database, biz: BizCtx, f: { month?: string; status?: Sale['status']; customerId?: string; limit?: number }): Promise<Sale[]> {
+export async function listSales(
+  db: D1Database,
+  biz: BizCtx,
+  f: { month?: string; from?: string; to?: string; status?: Sale['status']; customerId?: string; limit?: number },
+): Promise<Sale[]> {
   const where = ['s.business_id = ?'];
   const params: (string | number)[] = [biz.businessId];
   if (f.month) {
     where.push(`substr(s.date, 1, 7) = ?`);
     params.push(f.month);
+  }
+  // Período livre (ciclo de uma marca: do começo ao fim do ciclo).
+  if (f.from) {
+    where.push('s.date >= ?');
+    params.push(f.from);
+  }
+  if (f.to) {
+    where.push('s.date <= ?');
+    params.push(f.to);
   }
   if (f.status) {
     where.push('s.status = ?');

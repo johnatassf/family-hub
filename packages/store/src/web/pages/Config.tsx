@@ -3,6 +3,7 @@ import { Card, PageHeader, Pill, Segmented } from '@familia/ui';
 import { useBiz } from '../context';
 import { THEME_LABEL, type ThemeMode, setThemeMode, useThemeMode } from '../theme';
 import { Access } from './Access';
+import { BrandsCard, CyclesCard, RulesCard } from './StoreSetup';
 
 /** Leitura da nota por IA: se está ligada e quanto custou no mês. */
 function AiCard() {
@@ -13,19 +14,19 @@ function AiCard() {
   }).data;
   if (!usage) return null;
   return (
-    <Card title="Leitura da nota por IA" actions={<Pill tone={usage.enabled ? 'accent' : 'neutral'}>{usage.enabled ? 'Ligada' : 'Desligada'}</Pill>}>
+    <Card title="Leitura por IA (nota e revista)" actions={<Pill tone={usage.enabled ? 'accent' : 'neutral'}>{usage.enabled ? 'Ligada' : 'Desligada'}</Pill>}>
       {usage.enabled ? (
         <p className="text-sm text-ink-2">
-          Este mês: <b className="text-ink">{usage.readings}</b> leitura(s), cerca de <b className="text-ink">US$ {usage.usd.toFixed(2)}</b>.
+          Este mês: <b className="text-ink">{usage.readings}</b> nota(s) e <b className="text-ink">{usage.catalogParts}</b> parte(s) de revista lidas, cerca de <b className="text-ink">US$ {usage.usd.toFixed(2)}</b>.
         </p>
       ) : (
-        <p className="text-sm text-muted">Sem a chave da IA, a conferência do pedido que chegou é feita marcando os itens à mão.</p>
+        <p className="text-sm text-muted">Sem a chave da IA, a conferência do pedido que chegou é feita marcando os itens à mão e a revista não é lida.</p>
       )}
     </Card>
   );
 }
 
-/** Configurações da loja: aparência (neste aparelho), IA e quem tem acesso. */
+/** Configurações da loja: marcas, ciclos, regras de clientes, aparência (neste aparelho), IA e quem tem acesso. */
 export function Config() {
   const { business } = useBiz();
   const mode = useThemeMode();
@@ -33,6 +34,9 @@ export function Config() {
     <>
       <PageHeader eyebrow={business.name} title="Configurações" />
       <div className="grid gap-5">
+        <BrandsCard />
+        <CyclesCard />
+        <RulesCard />
         <Card title="Aparência">
           <p className="mb-3 text-sm text-muted">Vale só neste aparelho. “Automático” segue o modo claro ou escuro do celular ou do computador.</p>
           <Segmented<ThemeMode>

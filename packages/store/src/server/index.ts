@@ -2,7 +2,7 @@ import type { CoreEnv, ModuleHooks } from '@familia/core';
 import { storeRoutes } from './routes';
 
 export * as storeService from './service';
-export type { BizCtx, StoreEnv } from './access';
+export type { BizCtx, StoreBindings, StoreEnv } from './access';
 
 const hooks: ModuleHooks = {
   id: 'store',

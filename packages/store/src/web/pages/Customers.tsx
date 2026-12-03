@@ -11,6 +11,7 @@ import {
   Notice,
   PageHeader,
   Pill,
+  Select,
   SortTh,
   centsToInput,
   cx,
@@ -30,6 +31,9 @@ import { useBiz } from '../context';
 import { Chips, RowMenu, Tabs } from '../menu';
 import { Modal } from '../modal';
 import { NewOrderModal } from '../orders';
+import { BrandDot, NO_BRAND, useBrands } from '../brands';
+import { type PeriodChoice, PeriodPicker, useCycles } from '../period';
+import { ReplenishList, dueText } from '../replenish';
 
 /** "25/12" ou "12-25" → "12-25" (MM-DD). */
 const toBirthday = (s: string) => {
@@ -56,7 +60,6 @@ const ago = (iso: string | null) => {
   return `há ${d} dias`;
 };
 /** Sem comprar há mais que isso: aparece em "Sumidos" e a ficha sugere oferecer de novo. */
-const GONE_DAYS = 60;
 const REPEAT_DAYS = 45;
 
 /** Cadastro e edição do cliente, numa janela (modal). */
@@ -129,10 +132,98 @@ function CustomerForm({ customer, onDone }: { customer?: Customer; onDone: (id?:
   );
 }
 
+
+/** Junta duas fichas da mesma pessoa: vendas, fiado e pedidos passam para a escolhida. */
+function MergeCustomerModal({ customer, all, onDone }: { customer: Customer; all: Customer[]; onDone: (intoId?: string) => void }) {
+  const { api, key } = useBiz();
+  const qc = useQueryClient();
+  const [search, setSearch] = useState('');
+  const [into, setInto] = useState('');
+  const options = all.filter((c) => c.id !== customer.id && matchesSearch(search, c.name, c.phone)).slice(0, 50);
+  const target = all.find((c) => c.id === into);
+  const merge = useMutation({
+    mutationFn: () => api.mergeCustomer(customer.id, into),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: key });
+      onDone(into);
+    },
+  });
+  return (
+    <Modal
+      title={`Juntar “${customer.name}”`}
+      onClose={() => onDone()}
+      footer={
+        <>
+          <Button type="button" variant="outline" onClick={() => onDone()}>
+            Cancelar
+          </Button>
+          <Button type="button" disabled={!into} loading={merge.isPending} onClick={() => merge.mutate()}>
+            Juntar
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <p className="text-sm text-ink-2">Use quando a mesma cliente tem duas fichas. Compras, fiado e pedidos passam para a escolhida; esta ficha some.</p>
+        <Input type="search" placeholder="Buscar a ficha certa…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar cliente" />
+        <ul className="grid max-h-72 gap-1 overflow-y-auto">
+          {options.map((c) => (
+            <li key={c.id}>
+              <button
+                type="button"
+                onClick={() => setInto(c.id)}
+                aria-pressed={into === c.id}
+                className={cx('flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-sm', into === c.id ? 'border-accent bg-card-2' : 'border-line hover:border-accent')}
+              >
+                <span className="truncate text-ink">{c.name}</span>
+                <span className="text-xs text-muted">{c.phone ?? 'sem WhatsApp'}</span>
+              </button>
+            </li>
+          ))}
+          {!options.length && <li className="text-sm text-muted">Nenhuma cliente encontrada.</li>}
+        </ul>
+        {target && <Notice tone="warn">“{customer.name}” será juntada em “{target.name}”. Não dá para desfazer.</Notice>}
+        {merge.isError && <p className="text-sm text-danger">{errorMessage(merge.error)}</p>}
+      </div>
+    </Modal>
+  );
+}
+
+/** Quanto do que a cliente comprou é de cada marca (pelas vendas carregadas na ficha). */
+function BrandShare({ sales }: { sales: Sale[] }) {
+  const { api, key } = useBiz();
+  const products = useQuery({ queryKey: [...key, 'products'], queryFn: api.products }).data ?? [];
+  const brandOf = new Map(products.map((p) => [p.id, p.brand]));
+  const totals = new Map<string, number>();
+  for (const s of sales) for (const i of s.items) totals.set((i.productId && brandOf.get(i.productId)) || NO_BRAND, (totals.get((i.productId && brandOf.get(i.productId)) || NO_BRAND) ?? 0) + i.totalCents);
+  const sum = [...totals.values()].reduce((a, v) => a + v, 0);
+  if (!sum || totals.size < 1) return null;
+  const rows = [...totals].sort((a, b) => b[1] - a[1]);
+  return (
+    <div className="mt-4">
+      <h3 className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">Por marca</h3>
+      <ul className="grid gap-1.5">
+        {rows.map(([brand, cents]) => (
+          <li key={brand} className="grid grid-cols-[8rem_1fr_auto] items-center gap-2 text-sm">
+            <span className="flex items-center gap-1.5 truncate text-ink-2">
+              <BrandDot brand={brand === NO_BRAND ? null : brand} />
+              {brand}
+            </span>
+            <span className="h-2 rounded-full bg-card-2">
+              <span className="block h-full rounded-full bg-accent" style={{ width: `${Math.round((cents / sum) * 100)}%` }} />
+            </span>
+            <span className="text-xs text-ink-2 tabular-nums">{Math.round((cents / sum) * 100)}%</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // ---------- Ficha do cliente ----------
 
-type FichaTab = 'resumo' | 'compras' | 'pedidos' | 'fiado' | 'favoritos';
-const TABS: FichaTab[] = ['resumo', 'compras', 'pedidos', 'fiado', 'favoritos'];
+type FichaTab = 'resumo' | 'compras' | 'pedidos' | 'fiado' | 'reposicao' | 'favoritos';
+const TABS: FichaTab[] = ['resumo', 'compras', 'pedidos', 'fiado', 'reposicao', 'favoritos'];
 
 function Row({ k, v, tone }: { k: string; v: ReactNode; tone?: 'danger' | 'positive' }) {
   return (
@@ -183,8 +274,13 @@ function ReceiveInline({ sale, onDone }: { sale: Sale; onDone: () => void }) {
   );
 }
 
-function Ficha({ customer }: { customer: Customer }) {
+function Ficha({ customer, all }: { customer: Customer; all: Customer[] }) {
   const { api, key, canWrite } = useBiz();
+  const [merging, setMerging] = useState(false);
+  const cycles = useCycles();
+  const products = useQuery({ queryKey: [...key, 'products'], queryFn: api.products }).data ?? [];
+  const replenish = useQuery({ queryKey: [...key, 'replenishment', customer.id], queryFn: () => api.replenishment(customer.id) });
+  const soon = (replenish.data ?? []).filter((r) => r.daysLeft <= 7);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const tab: FichaTab = TABS.includes(params.get('aba') as FichaTab) ? (params.get('aba') as FichaTab) : 'resumo';
@@ -210,6 +306,20 @@ function Ficha({ customer }: { customer: Customer }) {
   const open = valid.filter((s) => s.balanceCents > 0);
   const month = todayBR().slice(0, 7);
   const monthTotal = valid.filter((s) => s.date.startsWith(month)).reduce((a, s) => a + s.totalCents, 0);
+  // Ciclo atual de cada marca: quanto ela comprou daquela marca dentro do ciclo.
+  const brandOf = new Map(products.map((p) => [p.id, p.brand]));
+  const todayIso = todayBR();
+  const cycleTotals = cycles
+    .filter((c) => c.startDate <= todayIso && todayIso <= c.endDate)
+    .map((c) => ({
+      c,
+      cents: valid
+        .filter((s) => s.date >= c.startDate && s.date <= c.endDate)
+        .flatMap((s) => s.items)
+        .filter((i) => i.productId && brandOf.get(i.productId) === c.brand)
+        .reduce((a, i) => a + i.totalCents, 0),
+    }))
+    .filter((x) => x.cents > 0);
   const favorites = useMemo(() => {
     const map = new Map<string, { name: string; qty: number; times: number; last: string }>();
     for (const s of valid)
@@ -285,6 +395,7 @@ function Ficha({ customer }: { customer: Customer }) {
 
       {editing && <CustomerForm customer={customer} onDone={() => setEditing(false)} />}
       {ordering && <NewOrderModal customerId={customer.id} onClose={() => setOrdering(false)} />}
+      {merging && <MergeCustomerModal customer={customer} all={all} onDone={(into) => (setMerging(false), into && navigate(`/loja/clientes/${into}`, { replace: true }))} />}
 
       <div className="px-2 sm:px-3">
         <Tabs<FichaTab>
@@ -296,6 +407,7 @@ function Ficha({ customer }: { customer: Customer }) {
             { value: 'compras', label: 'Compras', count: valid.length },
             { value: 'pedidos', label: 'Pedidos', count: activeOrders.length },
             { value: 'fiado', label: 'Fiado', count: open.length },
+            { value: 'reposicao', label: 'Reposição', count: soon.length },
             { value: 'favoritos', label: 'Favoritos' },
           ]}
         />
@@ -308,11 +420,16 @@ function Ficha({ customer }: { customer: Customer }) {
         ) : tab === 'resumo' ? (
           <div>
             <Row k="Comprou este mês" v={formatBRL(monthTotal)} />
+            {cycleTotals.map(({ c, cents }) => (
+              <Row key={c.id} k={`${c.brand} · ${c.name}`} v={formatBRL(cents)} />
+            ))}
             <Row k="Já comprou no total" v={formatBRL(customer.totalSpentCents)} />
             <Row k="Deve" v={customer.balanceCents > 0 ? formatBRL(customer.balanceCents) : 'nada'} tone={customer.balanceCents > 0 ? 'danger' : 'positive'} />
             <Row k="Última compra" v={customer.lastPurchase ? `${formatDate(customer.lastPurchase)} (${ago(customer.lastPurchase)})` : '—'} />
             <Row k="Compras" v={valid.length ? `${valid.length} · ticket médio ${formatBRL(Math.round(valid.reduce((a, s) => a + s.totalCents, 0) / valid.length))}` : '—'} />
             {favorites[0] && <Row k="Mais compra" v={favorites[0].name} />}
+            {soon[0] && <Row k="Reposição" v={`${soon[0].productName} · ${dueText(soon[0].daysLeft)}`} tone="danger" />}
+            <BrandShare sales={valid} />
             {customer.notes && <p className="mt-3 rounded-xl bg-card-2 p-3 text-sm text-ink-2">{customer.notes}</p>}
             {charge && (
               <a href={charge} target="_blank" rel="noreferrer" className="mt-4 inline-block text-sm font-semibold text-accent hover:underline">
@@ -398,6 +515,17 @@ function Ficha({ customer }: { customer: Customer }) {
           ) : (
             <Empty>Nada em aberto. 🎉</Empty>
           )
+        ) : tab === 'reposicao' ? (
+          replenish.isLoading ? (
+            <Loading />
+          ) : replenish.data?.length ? (
+            <>
+              <p className="mb-3 text-xs text-muted">Quando cada produto deve acabar: pelo intervalo das compras dela, pela duração do produto ou da categoria (Configurações).</p>
+              <ReplenishList items={replenish.data} showCustomer={false} />
+            </>
+          ) : (
+            <Empty>Sem previsão ainda. Aparece depois das compras de produtos cadastrados (com duração ou categoria).</Empty>
+          )
         ) : favorites.length ? (
           <ul className="grid gap-2">
             {favorites.map((f) => {
@@ -425,6 +553,10 @@ function Ficha({ customer }: { customer: Customer }) {
           <button type="button" className="font-semibold text-accent hover:underline" onClick={() => navigate(`/loja/vender?cliente=${customer.id}`)}>
             Abrir venda
           </button>
+          {' · '}
+          <button type="button" className="font-semibold text-accent hover:underline" onClick={() => setMerging(true)}>
+            Ficha repetida? Juntar com outra
+          </button>
         </div>
       )}
     </section>
@@ -435,7 +567,7 @@ function Ficha({ customer }: { customer: Customer }) {
 
 type Filter = 'todos' | 'compram' | 'devem' | 'aniversario' | 'sumidos';
 
-function tagsOf(c: Customer, month: string) {
+function tagsOf(c: Customer, month: string, goneDays: number) {
   const tags: {
     label: string;
     tone: 'danger' | 'warn' | 'accent' | 'neutral';
@@ -447,7 +579,7 @@ function tagsOf(c: Customer, month: string) {
       tone: 'accent',
     });
   const d = daysSince(c.lastPurchase);
-  if (d !== null && d > GONE_DAYS) tags.push({ label: `Sumida há ${d} dias`, tone: 'neutral' });
+  if (d !== null && d > goneDays) tags.push({ label: `Sumida há ${d} dias`, tone: 'neutral' });
   return tags;
 }
 
@@ -460,6 +592,20 @@ export function Customers() {
     queryKey: [...key, 'customers'],
     queryFn: api.customers,
   });
+  const settings = useQuery({ queryKey: [...key, 'settings'], queryFn: api.settings, staleTime: 5 * 60_000 }).data;
+  const goneDays = settings?.goneDays ?? 60;
+  const brands = useBrands();
+  // Período (mês/ciclo) e marca: mostra quanto cada cliente comprou nele.
+  const [period, setPeriod] = useState<PeriodChoice | null>(null);
+  const [brand, setBrand] = useState('');
+  const scoped = Boolean(period || brand);
+  const inPeriod = useQuery({
+    queryKey: [...key, 'customers', 'period', period?.from, period?.to, brand],
+    queryFn: () => api.customersIn({ from: period?.from, to: period?.to, brand: brand || undefined }),
+    enabled: scoped,
+  });
+  const periodOf = new Map((inPeriod.data ?? []).map((c) => [c.id, c]));
+  const [mergingFrom, setMergingFrom] = useState<Customer | null>(null);
   const creating = params.get('novo') === '1' && canWrite;
   const setCreating = (on: boolean) =>
     setParams((p) => (on ? p.set('novo', '1') : p.delete('novo'), p), {
@@ -479,16 +625,18 @@ export function Customers() {
     if (!matchesSearch(search, c.name, c.phone, c.notes)) return false;
     if (filter === 'devem') return c.balanceCents > 0;
     if (filter === 'aniversario') return c.birthday?.startsWith(month.slice(5)) ?? false;
-    if (filter === 'sumidos') return (daysSince(c.lastPurchase) ?? 0) > GONE_DAYS;
+    if (filter === 'sumidos') return (daysSince(c.lastPurchase) ?? 0) > goneDays;
+    if (scoped && !(periodOf.get(c.id)?.periodItems ?? 0)) return false;
     return true;
   });
   const {
     sorted: list,
     sort,
     setSort,
-  } = useSort<Customer, 'name' | 'spent' | 'balance' | 'last'>(
+  } = useSort<Customer, 'name' | 'spent' | 'balance' | 'last' | 'period'>(
     filtered,
     {
+      period: (c) => periodOf.get(c.id)?.periodSpentCents ?? 0,
       name: (c) => c.name,
       spent: (c) => c.totalSpentCents,
       balance: (c) => c.balanceCents,
@@ -511,6 +659,7 @@ export function Customers() {
       </div>
       {customers.isError && <Notice tone="error">{errorMessage(customers.error)}</Notice>}
       {creating && <CustomerForm onDone={(id) => (setCreating(false), id && open(id))} />}
+      {mergingFrom && <MergeCustomerModal customer={mergingFrom} all={all} onDone={() => setMergingFrom(null)} />}
 
       <div className={cx('grid items-start gap-5', selected && 'lg:grid-cols-[minmax(0,1fr)_minmax(340px,400px)]')}>
         <div className={cx('min-w-0', selected && 'hidden lg:block')}>
@@ -535,6 +684,21 @@ export function Customers() {
                 { value: 'sumidos', label: 'Sumidos' },
               ]}
             />
+            <div className="flex flex-wrap items-center gap-2">
+              <PeriodPicker allowAll value={period} onChange={(p) => (setPeriod(p), p && setSort({ key: 'period', dir: 'desc' }))} />
+              <Select aria-label="Marca" value={brand} onChange={(e) => (setBrand(e.target.value), e.target.value && setSort({ key: 'period', dir: 'desc' }))}>
+                <option value="">Todas as marcas</option>
+                {brands.active.map((b) => (
+                  <option key={b.id}>{b.name}</option>
+                ))}
+              </Select>
+              {scoped && inPeriod.data && (
+                <span className="text-xs text-muted">
+                  Só quem comprou{period ? ` em ${period.label}` : ''}
+                  {brand ? ` de ${brand}` : ''}.
+                </span>
+              )}
+            </div>
           </div>
 
           {customers.isLoading ? (
@@ -556,12 +720,12 @@ export function Customers() {
                       <span className="grid min-w-0 flex-1 gap-1">
                         <span className="flex justify-between gap-2">
                           <strong className="truncate text-[15px] text-ink">{c.name}</strong>
-                          <strong className="text-[15px] text-ink tabular-nums">{formatBRL(c.totalSpentCents)}</strong>
+                          <strong className="text-[15px] text-ink tabular-nums">{formatBRL(scoped ? (periodOf.get(c.id)?.periodSpentCents ?? 0) : c.totalSpentCents)}</strong>
                         </span>
                         <span className="text-xs text-muted">Última compra {ago(c.lastPurchase)}</span>
-                        {tagsOf(c, month).length > 0 && (
+                        {tagsOf(c, month, goneDays).length > 0 && (
                           <span className="flex flex-wrap gap-1.5">
-                            {tagsOf(c, month).map((t) => (
+                            {tagsOf(c, month, goneDays).map((t) => (
                               <Pill key={t.label} tone={t.tone}>
                                 {t.label}
                               </Pill>
@@ -583,6 +747,11 @@ export function Customers() {
                         <SortTh k="name" {...th}>
                           Cliente
                         </SortTh>
+                        {scoped && (
+                          <SortTh k="period" {...th} first="desc" align="right">
+                            No período
+                          </SortTh>
+                        )}
                         <SortTh k="spent" {...th} first="desc" align="right">
                           Já comprou
                         </SortTh>
@@ -614,6 +783,12 @@ export function Customers() {
                                 </span>
                               </button>
                             </td>
+                            {scoped && (
+                              <td className={cx(tdClass, 'text-right font-semibold tabular-nums')}>
+                                {formatBRL(periodOf.get(c.id)?.periodSpentCents ?? 0)}
+                                <span className="block text-xs font-normal text-muted">{periodOf.get(c.id)?.periodItems ?? 0} un.</span>
+                              </td>
+                            )}
                             <td className={cx(tdClass, 'text-right tabular-nums')}>{formatBRL(c.totalSpentCents)}</td>
                             <td className={cx(tdClass, 'text-right tabular-nums', c.balanceCents > 0 ? 'font-semibold text-danger' : 'text-muted')}>
                               {c.balanceCents > 0 ? formatBRL(c.balanceCents) : '—'}
@@ -621,7 +796,7 @@ export function Customers() {
                             <td className={cx(tdClass, 'text-ink-2')}>{c.lastPurchase ? `${formatDate(c.lastPurchase)} · ${ago(c.lastPurchase)}` : '—'}</td>
                             <td className={tdClass}>
                               <span className="flex flex-wrap gap-1">
-                                {tagsOf(c, month).map((t) => (
+                                {tagsOf(c, month, goneDays).map((t) => (
                                   <Pill key={t.label} tone={t.tone}>
                                     {t.label}
                                   </Pill>
@@ -656,6 +831,11 @@ export function Customers() {
                                     onSelect: () => open(c.id, '?editar=1'),
                                     hidden: !canWrite,
                                   },
+                                  {
+                                    label: 'Juntar com outra…',
+                                    onSelect: () => setMergingFrom(c),
+                                    hidden: !canWrite,
+                                  },
                                 ]}
                               />
                             </td>
@@ -671,7 +851,7 @@ export function Customers() {
           )}
         </div>
 
-        {selected && <Ficha key={selected.id} customer={selected} />}
+        {selected && <Ficha key={selected.id} customer={selected} all={all} />}
       </div>
     </>
   );

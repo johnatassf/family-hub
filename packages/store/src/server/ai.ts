@@ -3,9 +3,17 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
-import { fail, newId, nowIso } from '@familia/core';
-import type { ReceiptReading } from '../shared';
+import { fail, isLocalUrl, newId, nowIso } from '@familia/core';
+import { type CatalogReadingItem, type ReceiptReading, normalizeCatalogItem } from '../shared';
 import { type BizCtx, canWrite } from './access';
+import { toBase64 } from './files';
+
+async function recordUsage(db: D1Database, biz: BizCtx, kind: 'receipt' | 'catalog', usage: { input_tokens: number; output_tokens: number }) {
+  await db
+    .prepare(`INSERT INTO biz_ai_usage (id, business_id, kind, input_tokens, output_tokens, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .bind(newId(), biz.businessId, kind, usage.input_tokens, usage.output_tokens, nowIso())
+    .run();
+}
 
 export const AI_MODEL = 'claude-haiku-5-5';
 /** Preço do Haiku 5.5 por milhão de tokens (até 100 mil tokens por pedido), em dólares. */
@@ -55,10 +63,7 @@ export async function readReceipt(env: AiEnv, db: D1Database, biz: BizCtx, file:
     console.error('[ia] leitura falhou', e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
     return fail(502, 'UPSTREAM', 'Não consegui ler o arquivo agora. Tente de novo ou confira à mão.');
   }
-  await db
-    .prepare(`INSERT INTO biz_ai_usage (id, business_id, kind, input_tokens, output_tokens, created_at) VALUES (?, ?, 'receipt', ?, ?, ?)`)
-    .bind(newId(), biz.businessId, res.usage.input_tokens, res.usage.output_tokens, nowIso())
-    .run();
+  await recordUsage(db, biz, 'receipt', res.usage);
   const out = res.parsed_output;
   if (res.stop_reason === 'refusal' || !out) fail(422, 'VALIDATION', 'Não consegui ler esse arquivo. Tente uma foto mais nítida ou confira à mão.');
   const cents = (v: number | null) => (v === null || !Number.isFinite(v) || v < 0 ? null : Math.round(v * 100));
@@ -74,9 +79,108 @@ export async function readReceipt(env: AiEnv, db: D1Database, biz: BizCtx, file:
 /** Uso da IA no mês (para Configurações): quantas leituras e o custo aproximado em dólares. */
 export async function aiUsage(env: AiEnv, db: D1Database, biz: BizCtx, month: string) {
   const r = await db
-    .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(input_tokens), 0) AS inp, COALESCE(SUM(output_tokens), 0) AS outp FROM biz_ai_usage WHERE business_id = ? AND substr(created_at, 1, 7) = ?`)
+    .prepare(
+      `SELECT COUNT(CASE WHEN kind = 'receipt' THEN 1 END) AS n, COUNT(CASE WHEN kind = 'catalog' THEN 1 END) AS parts,
+              COALESCE(SUM(input_tokens), 0) AS inp, COALESCE(SUM(output_tokens), 0) AS outp
+         FROM biz_ai_usage WHERE business_id = ? AND substr(created_at, 1, 7) = ?`,
+    )
     .bind(biz.businessId, month)
-    .first<{ n: number; inp: number; outp: number }>();
+    .first<{ n: number; parts: number; inp: number; outp: number }>();
   const usd = ((r?.inp ?? 0) * USD_PER_MTOK.input + (r?.outp ?? 0) * USD_PER_MTOK.output) / 1_000_000;
-  return { enabled: Boolean(env.ANTHROPIC_API_KEY), model: AI_MODEL, readings: r?.n ?? 0, usd: Math.round(usd * 10000) / 10000 };
+  return { enabled: Boolean(env.ANTHROPIC_API_KEY), model: AI_MODEL, readings: r?.n ?? 0, catalogParts: r?.parts ?? 0, usd: Math.round(usd * 10000) / 10000 };
+}
+
+// ---------- Revista do ciclo (#17) ----------
+
+const CatalogSchema = z.object({
+  items: z.array(
+    z.object({
+      page: z.number().int().nullable(),
+      code: z.string().nullable(),
+      name: z.string(),
+      size: z.string().nullable(),
+      price: z.number().nullable(),
+      regular_price: z.number().nullable(),
+      discount_pct: z.number().nullable(),
+      promo: z.string().nullable(),
+      is_promo: z.boolean(),
+    }),
+  ),
+});
+
+const catalogPrompt = (brand: string, pages: number) => `Estas são ${pages} página(s) da revista de vendas da ${brand} (cosméticos, venda direta).
+Liste TODOS os produtos à venda nessas páginas, na ordem em que aparecem. Para cada um:
+- page: o número da página DENTRO deste arquivo (1 a ${pages});
+- code: o código do produto (só os dígitos), ou null;
+- name: o nome do produto como impresso (linha + produto, ex.: "Kaiak Desodorante Colônia Masculino");
+- size: volume ou tamanho (ex.: "100 ml", "75 g"), ou null;
+- price: o preço que a cliente paga AGORA (o "por"), em reais (número com ponto decimal), ou null;
+- regular_price: o preço antigo/riscado (o "de"), ou null se não houver;
+- discount_pct: o percentual de desconto impresso (só o número), ou null;
+- promo: o texto da oferta ("leve 3 pague 2", "2º item 50%", "kit com 3 itens", "exclusivo"), ou null;
+- is_promo: true se o produto está em promoção ou oferta especial.
+Dê atenção especial às promoções: preços riscados, selos de desconto, "leve X pague Y", kits e brindes.
+Não invente: se o preço ou o código estiver ilegível, use null. Ignore páginas sem produtos (capa, índice, propaganda institucional).`;
+
+/** Modo de teste local: em vez de chamar a IA, lê os itens escritos em JSON no próprio arquivo enviado. */
+export const fakeAi = (env: AiEnv & { STORE_AI_FAKE?: string; APP_URL?: string }) => env.STORE_AI_FAKE === 'true' && isLocalUrl(env.APP_URL ?? '');
+
+export type CatalogAiEnv = AiEnv & { STORE_AI_FAKE?: string; APP_URL?: string };
+
+/**
+ * Lê uma parte da revista (PDF de até ~12 páginas). As páginas voltam já na numeração da revista inteira.
+ * Usa streaming: a resposta pode ter muitos itens.
+ */
+export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: BizCtx, part: { pdf: ArrayBuffer; brand: string; firstPage: number; lastPage: number }): Promise<CatalogReadingItem[]> {
+  const pages = part.lastPage - part.firstPage + 1;
+  let items: z.infer<typeof CatalogSchema>['items'];
+  if (fakeAi(env)) {
+    const text = new TextDecoder().decode(part.pdf);
+    items = CatalogSchema.parse(JSON.parse(text.slice(text.indexOf('{')))).items;
+  } else {
+    if (!env.ANTHROPIC_API_KEY) fail(503, 'AI_NOT_CONFIGURED', 'A leitura por IA ainda não foi ligada.');
+    const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+    let res;
+    try {
+      res = await client.messages
+        .stream({
+          model: AI_MODEL,
+          max_tokens: 32000,
+          output_config: { effort: 'low', format: zodOutputFormat(CatalogSchema) },
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: toBase64(part.pdf) } },
+                { type: 'text', text: catalogPrompt(part.brand, pages) },
+              ],
+            },
+          ],
+        })
+        .finalMessage();
+    } catch (e) {
+      console.error('[ia] revista falhou', e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
+      return fail(502, 'UPSTREAM', 'A IA não conseguiu ler essa parte agora. Tente de novo.');
+    }
+    await recordUsage(db, biz, 'catalog', res.usage);
+    if (res.stop_reason === 'max_tokens') fail(422, 'VALIDATION', 'Essa parte tem produtos demais para uma leitura. Tente de novo; se repetir, avise.');
+    if (res.stop_reason === 'refusal' || !res.parsed_output) fail(422, 'VALIDATION', 'Não consegui ler essa parte da revista.');
+    items = res.parsed_output!.items;
+  }
+  const cents = (v: number | null) => (v === null || !Number.isFinite(v) || v <= 0 ? null : Math.round(v * 100));
+  return items
+    .filter((i) => i.name.trim())
+    .map((i) =>
+      normalizeCatalogItem({
+        page: i.page !== null && i.page >= 1 && i.page <= pages ? part.firstPage + i.page - 1 : null,
+        code: i.code?.replace(/\D/g, '') || null,
+        name: i.name.trim().slice(0, 200),
+        size: i.size?.trim().slice(0, 40) || null,
+        priceCents: cents(i.price),
+        regularPriceCents: cents(i.regular_price),
+        discountPct: i.discount_pct === null ? null : Math.round(i.discount_pct),
+        promoText: i.promo?.trim().slice(0, 200) || null,
+        isPromo: i.is_promo,
+      }),
+    );
 }

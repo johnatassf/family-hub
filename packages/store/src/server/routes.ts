@@ -1,9 +1,13 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { parseJson } from '@familia/core';
-import { BRANDS, CATEGORIES, PAYMENT_METHODS } from '../shared';
+import { fail, parseJson } from '@familia/core';
+import { CATALOG_PART_PAGES, CATEGORIES, PAYMENT_METHODS } from '../shared';
 import { type StoreEnv, requireBusiness, todayBR } from './access';
 import * as ai from './ai';
+import * as brands from './brands';
+import * as catalog from './catalog';
+import * as catalogs from './catalogs';
+import * as insights from './insights';
 import * as orders from './orders';
 import * as svc from './service';
 
@@ -17,7 +21,7 @@ const productSchema = z
   .object({
     kind: z.enum(['product', 'kit', 'supply']),
     name: text(120).min(1),
-    brand: z.enum(BRANDS).nullable().optional(),
+    brand: text(40).nullable().optional(),
     category: z.enum(CATEGORIES).nullable().optional(),
     sku: text(40).nullable().optional(),
     costCents: money.nullable().optional(),
@@ -26,6 +30,9 @@ const productSchema = z
     minStock: z.number().int().min(0).max(100000).nullable().optional(),
     active: z.boolean().optional(),
     notes: text(500).nullable().optional(),
+    size: text(40).nullable().optional(),
+    durationDays: z.number().int().min(1).max(730).nullable().optional(),
+    needsReview: z.boolean().optional(),
   })
   .strict();
 
@@ -97,7 +104,7 @@ export function storeRoutes() {
   /** Exclui a loja inteira (só a dona, confirmando o nome). */
   b.delete('/', async (c) => {
     const { confirmName } = await parseJson(c.req.raw, z.object({ confirmName: text(80) }).strict());
-    await svc.deleteBusiness(c.env.DB, c.var.biz, c.var.ctx.householdId, confirmName);
+    await svc.deleteBusiness(c.env.DB, c.var.biz, c.var.ctx.householdId, confirmName, c.env);
     return c.json({ ok: true });
   });
 
@@ -136,7 +143,12 @@ export function storeRoutes() {
     return c.json(await svc.moveStock(c.env.DB, c.var.biz, c.req.param('id'), body));
   });
 
-  b.get('/customers', async (c) => c.json(await svc.listCustomers(c.env.DB, c.var.biz)));
+  b.get('/customers', async (c) => {
+    const q = c.req.query();
+    const f = day.safeParse(q.from);
+    const t = day.safeParse(q.to);
+    return c.json(await svc.listCustomers(c.env.DB, c.var.biz, { from: f.success ? f.data : undefined, to: t.success ? t.data : undefined, brand: q.brand?.slice(0, 40) || undefined }));
+  });
   b.post('/customers', async (c) => c.json(await svc.createCustomer(c.env.DB, c.var.biz, await parseJson(c.req.raw, customerSchema)), 201));
   b.patch('/customers/:id', async (c) => {
     await svc.updateCustomer(c.env.DB, c.var.biz, c.req.param('id'), await parseJson(c.req.raw, customerSchema.partial()));
@@ -148,7 +160,9 @@ export function storeRoutes() {
     const m = month.safeParse(q.month);
     const s = z.enum(['paid', 'open', 'canceled']).safeParse(q.status);
     const cid = id.safeParse(q.customerId);
-    return c.json(await svc.listSales(c.env.DB, c.var.biz, { month: m.success ? m.data : undefined, status: s.success ? s.data : undefined, customerId: cid.success ? cid.data : undefined }));
+    const f = day.safeParse(q.from);
+    const t = day.safeParse(q.to);
+    return c.json(await svc.listSales(c.env.DB, c.var.biz, { month: m.success ? m.data : undefined, status: s.success ? s.data : undefined, customerId: cid.success ? cid.data : undefined, from: f.success ? f.data : undefined, to: t.success ? t.data : undefined }));
   });
   b.post('/sales', async (c) => c.json(await svc.createSale(c.env.DB, c.var.biz, await parseJson(c.req.raw, saleSchema)), 201));
   b.post('/sales/:id/payments', async (c) => {
@@ -180,13 +194,15 @@ export function storeRoutes() {
   });
 
   registerOrderRoutes(b);
+  registerCatalogRoutes(b);
+  registerInsightRoutes(b);
   r.route('/b/:bid', b);
   return r;
 }
 
 // ---------- Fase 2: pedidos, pedido à marca, recebimento, entrega e IA ----------
 
-const brand = z.enum(BRANDS);
+const brand = text(40);
 const orderItemSchema = z
   .object({
     productId: id.nullable().optional(),
@@ -251,7 +267,7 @@ function registerOrderRoutes(b: Hono<StoreEnv>) {
       z
         .object({
           date: day,
-          arrived: z.array(z.object({ itemId: id, unitCostCents: money.nullable().optional() }).strict()).max(300),
+          arrived: z.array(z.object({ itemId: id, unitCostCents: money.nullable().optional(), readAs: text(200).nullable().optional() }).strict()).max(300),
           extras: z
             .array(z.object({ description: text(200).min(1), code: text(40).nullable().optional(), qty: z.number().int().min(1).max(1000), unitCostCents: money.nullable().optional(), unitPriceCents: money.nullable().optional() }).strict())
             .max(100)
@@ -288,4 +304,150 @@ function registerOrderRoutes(b: Hono<StoreEnv>) {
     return c.json(await ai.readReceipt(c.env, c.env.DB, c.var.biz, body));
   });
   b.get('/ai/usage', async (c) => c.json(await ai.aiUsage(c.env, c.env.DB, c.var.biz, todayBR().slice(0, 7))));
+}
+
+// ---------- Marcas, ciclos, configurações, catálogo e revista ----------
+
+const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'cor inválida');
+const brandSchema = z
+  .object({
+    name: text(40).min(1),
+    color: hex.nullable().optional(),
+    active: z.boolean().optional(),
+    cycleDays: z.number().int().min(1).max(120).nullable().optional(),
+    billDays: z.number().int().min(0).max(120).nullable().optional(),
+    marginPct: z.number().min(0).max(95).nullable().optional(),
+    minOrderCents: money.nullable().optional(),
+    minOrderPoints: z.number().int().min(0).max(100000).nullable().optional(),
+    keywords: text(300).nullable().optional(),
+  })
+  .strict();
+
+const cycleSchema = z
+  .object({ brandId: id, name: text(40).min(1), startDate: day, endDate: day, orderDeadline: day.nullable().optional(), notes: text(300).nullable().optional() })
+  .strict();
+
+const settingsSchema = z
+  .object({
+    goneDays: z.number().int().min(7).max(730).optional(),
+    leadDays: z.number().int().min(0).max(60).optional(),
+    categoryDays: z.record(text(60), z.number().int().min(1).max(730)).optional(),
+  })
+  .strict();
+
+/** Corpo binário (foto ou parte do PDF), com limite de tamanho. */
+async function binaryBody(req: Request, max: number) {
+  const tooBig = () => fail(413, 'VALIDATION', `Arquivo grande demais (até ${Math.round(max / 1024 / 1024)} MB).`);
+  if (Number(req.headers.get('content-length') ?? 0) > max) tooBig();
+  const buf = await req.arrayBuffer();
+  if (buf.byteLength > max) tooBig();
+  return buf;
+}
+
+const fileResponse = (f: { body: ReadableStream | ArrayBuffer; contentType: string } | null) =>
+  f
+    ? new Response(f.body, { headers: { 'Content-Type': f.contentType, 'Cache-Control': 'private, max-age=300' } })
+    : Response.json({ error: 'Arquivo não encontrado.', code: 'NOT_FOUND' }, { status: 404 });
+
+const partNumber = (v: string) => z.coerce.number().int().min(1).max(100).parse(v);
+
+function registerCatalogRoutes(b: Hono<StoreEnv>) {
+  b.get('/brands', async (c) => c.json(await brands.listBrands(c.env.DB, c.var.biz)));
+  b.post('/brands', async (c) => c.json(await brands.createBrand(c.env.DB, c.var.biz, await parseJson(c.req.raw, brandSchema)), 201));
+  b.patch('/brands/:id', async (c) => {
+    await brands.updateBrand(c.env.DB, c.var.biz, c.req.param('id'), await parseJson(c.req.raw, brandSchema.partial()));
+    return c.json({ ok: true });
+  });
+
+  b.get('/cycles', async (c) => c.json(await brands.listCycles(c.env.DB, c.var.biz)));
+  b.get('/cycles/suggest', async (c) => {
+    const bid = id.safeParse(c.req.query('brandId'));
+    if (!bid.success) fail(400, 'VALIDATION', 'Escolha a marca.');
+    return c.json(await brands.suggestCycle(c.env.DB, c.var.biz, bid.data!));
+  });
+  b.post('/cycles', async (c) => c.json(await brands.createCycle(c.env.DB, c.var.biz, await parseJson(c.req.raw, cycleSchema)), 201));
+  b.patch('/cycles/:id', async (c) => {
+    await brands.updateCycle(c.env.DB, c.var.biz, c.req.param('id'), await parseJson(c.req.raw, cycleSchema.partial()));
+    return c.json({ ok: true });
+  });
+  b.delete('/cycles/:id', async (c) => {
+    await brands.deleteCycle(c.env.DB, c.var.biz, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  b.get('/settings', async (c) => c.json(await brands.getSettings(c.env.DB, c.var.biz.businessId)));
+  b.patch('/settings', async (c) => c.json(await brands.updateSettings(c.env.DB, c.var.biz, await parseJson(c.req.raw, settingsSchema))));
+
+  // Catálogo: apelidos, juntar duplicados e foto.
+  b.put('/products/:id/aliases', async (c) => {
+    const { aliases } = await parseJson(c.req.raw, z.object({ aliases: z.array(text(200)).max(30) }).strict());
+    await catalog.setAliases(c.env.DB, c.var.biz, c.req.param('id'), aliases);
+    return c.json({ ok: true });
+  });
+  b.post('/products/:id/merge', async (c) => {
+    const { intoId } = await parseJson(c.req.raw, z.object({ intoId: id }).strict());
+    await catalog.mergeProducts(c.env.DB, c.var.biz, c.req.param('id'), intoId);
+    return c.json({ ok: true });
+  });
+  b.get('/products/:id/photo', async (c) => fileResponse(await catalog.getPhoto(c.env, c.env.DB, c.var.biz, c.req.param('id'))));
+  b.put('/products/:id/photo', async (c) => {
+    const body = await binaryBody(c.req.raw, 2 * 1024 * 1024);
+    await catalog.setPhoto(c.env, c.env.DB, c.var.biz, c.req.param('id'), body, c.req.header('content-type') ?? '');
+    return c.json({ ok: true });
+  });
+  b.delete('/products/:id/photo', async (c) => {
+    await catalog.removePhoto(c.env, c.env.DB, c.var.biz, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  b.post('/customers/:id/merge', async (c) => {
+    const { intoId } = await parseJson(c.req.raw, z.object({ intoId: id }).strict());
+    await svc.mergeCustomers(c.env.DB, c.var.biz, c.req.param('id'), intoId);
+    return c.json({ ok: true });
+  });
+
+  // Revista: cria, recebe cada parte (PDF já cortado no navegador), relê e liga os itens aos produtos.
+  b.get('/catalogs', async (c) => c.json(await catalogs.listCatalogs(c.env.DB, c.var.biz)));
+  b.post('/catalogs', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z.object({ brand: text(40).min(1), cycleId: id.nullable().optional(), title: text(120).min(1), fileName: text(200).nullable().optional(), pages: z.number().int().min(1).max(600) }).strict(),
+    );
+    return c.json(await catalogs.createCatalog(c.env, c.env.DB, c.var.biz, { ...body, partPages: CATALOG_PART_PAGES }), 201);
+  });
+  b.delete('/catalogs/:id', async (c) => {
+    await catalogs.deleteCatalog(c.env, c.env.DB, c.var.biz, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  b.put('/catalogs/:id/parts/:part', async (c) => {
+    if (c.req.header('content-type') !== 'application/pdf') fail(415, 'VALIDATION', 'Envie a parte da revista em PDF.');
+    const pdf = await binaryBody(c.req.raw, 24 * 1024 * 1024);
+    return c.json(await catalogs.uploadPart(c.env, c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')), pdf));
+  });
+  b.post('/catalogs/:id/parts/:part/read', async (c) => c.json(await catalogs.readPart(c.env, c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')))));
+  b.get('/catalogs/:id/parts/:part/file', async (c) => fileResponse(await catalogs.partFile(c.env, c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')))));
+  b.get('/catalogs/:id/items', async (c) => c.json(await catalogs.listCatalogItems(c.env.DB, c.var.biz, c.req.param('id'))));
+  b.post('/catalogs/:id/relink', async (c) => c.json(await catalogs.relinkCatalog(c.env.DB, c.var.biz, c.req.param('id'))));
+  b.patch('/catalog-items/:id', async (c) => {
+    const { productId } = await parseJson(c.req.raw, z.object({ productId: id.nullable() }).strict());
+    await catalogs.linkItem(c.env.DB, c.var.biz, c.req.param('id'), productId);
+    return c.json({ ok: true });
+  });
+  b.post('/catalog-items/:id/product', async (c) => {
+    const { category } = await parseJson(c.req.raw, z.object({ category: z.enum(CATEGORIES).nullable().optional() }).strict());
+    return c.json(await catalogs.productFromItem(c.env.DB, c.var.biz, c.req.param('id'), category ?? null), 201);
+  });
+  b.post('/catalog-items/:id/apply-price', async (c) => c.json(await catalogs.applyItemPrice(c.env.DB, c.var.biz, c.req.param('id'))));
+}
+
+function registerInsightRoutes(b: Hono<StoreEnv>) {
+  b.get('/replenishment', async (c) => {
+    const cid = id.safeParse(c.req.query('customerId'));
+    return c.json(await insights.replenishment(c.env.DB, c.var.biz, cid.success ? cid.data : undefined));
+  });
+  b.get('/overview', async (c) => c.json(await insights.overview(c.env.DB, c.var.biz, c.req.query('from'), c.req.query('to'))));
+  b.get('/reports', async (c) => {
+    const q = c.req.query();
+    const stale = z.coerce.number().int().min(1).max(730).safeParse(q.staleDays);
+    return c.json(await insights.reports(c.env.DB, c.var.biz, { from: q.from, to: q.to, brand: q.brand?.slice(0, 40), staleDays: stale.success ? stale.data : undefined }));
+  });
 }

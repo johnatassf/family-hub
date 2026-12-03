@@ -3,9 +3,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { ApiError, Button, Field, Input, Notice, Select, centsToInput, cx, errorMessage, formatDate, parseBRL, whatsappLink } from '@familia/ui';
-import { BRANDS, type BrandOrder, type OrderItem, PAYMENT_LABEL, PAYMENT_METHODS, type PaymentMethod, type Product, type ReceiptReading, formatBRL, normalizeBrand, parseOrderText } from '../shared';
+import {
+  type BrandOrder,
+  type OrderItem,
+  PAYMENT_LABEL,
+  PAYMENT_METHODS,
+  type PaymentMethod,
+  type Product,
+  type ReceiptReading,
+  bestMatch,
+  formatBRL,
+  matchProduct,
+  parseOrderText,
+} from '../shared';
 import { addDays, fileForAi, todayBR } from './api';
-import { BrandDot } from './brands';
+import { BrandDot, brandOptions, useBrands } from './brands';
 import { useBiz } from './context';
 import { Chips } from './menu';
 import { Modal } from './modal';
@@ -64,8 +76,10 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
   const [paste, setPaste] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const brands = useBrands();
   const catalog = (products.data ?? []).filter((p) => p.active && p.kind !== 'supply');
-  const found = search.trim().length >= 2 ? catalog.filter((p) => fold(`${p.name} ${p.sku ?? ''} ${p.brand ?? ''}`).includes(fold(search))).slice(0, 6) : [];
+  const found =
+    search.trim().length >= 2 ? catalog.filter((p) => fold(`${p.name} ${p.sku ?? ''} ${p.brand ?? ''} ${(p.aliases ?? []).join(' ')}`).includes(fold(search))).slice(0, 6) : [];
 
   const update = (k: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...patch } : l)));
   const fromText = () => {
@@ -73,7 +87,9 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
     setLines((ls) => [
       ...ls,
       ...parsed.map((p): Line => {
-        const match = catalog.find((c) => (p.code && c.sku === p.code) || fold(c.name) === fold(p.description));
+        // Código, outro nome (apelido) ou nome igual/bem parecido.
+        const m = bestMatch(p.description, catalog, { code: p.code });
+        const match = m ? catalog.find((c) => c.id === m.productId) : undefined;
         const base = match ? lineFromProduct(match, p.qty) : null;
         return {
           ...(base ?? {
@@ -102,7 +118,7 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
         cycle: cycle.trim() || null,
         items: lines.map((l) => ({
           productId: l.productId,
-          brand: normalizeBrand(l.brand),
+          brand: l.brand || null,
           code: l.code.trim() || null,
           description: l.description.trim(),
           qty: l.qty,
@@ -256,7 +272,7 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
                 <Field label="Marca">
                   <Select className="w-full" value={l.brand} onChange={(e) => update(l.key, { brand: e.target.value })}>
                     <option value="">—</option>
-                    {BRANDS.map((b) => (
+                    {brandOptions(brands.all, l.brand).map((b) => (
                       <option key={b}>{b}</option>
                     ))}
                   </Select>
@@ -451,6 +467,9 @@ export function ReceiveModal({ order, onClose }: { order: BrandOrder; onClose: (
   const [arrived, setArrived] = useState<Record<string, boolean>>(() => Object.fromEntries(order.items.map((i) => [i.id, true])));
   const [costs, setCosts] = useState<Record<string, string>>(() => Object.fromEntries(order.items.map((i) => [i.id, i.unitCostCents !== null ? centsToInput(i.unitCostCents) : ''])));
   const [extras, setExtras] = useState<Extra[]>([]);
+  // Como a nota escreveu cada item: vira outro nome do produto, e a próxima leitura acerta sozinha.
+  const [readAs, setReadAs] = useState<Record<string, string>>({});
+  const products = useQuery({ queryKey: [...key, 'products'], queryFn: api.products });
   const [aiNote, setAiNote] = useState<{
     tone: 'info' | 'error' | 'success';
     text: string;
@@ -459,18 +478,26 @@ export function ReceiveModal({ order, onClose }: { order: BrandOrder; onClose: (
   const read = useMutation({
     mutationFn: async (file: File) => api.readReceipt(await fileForAi(file)),
     onSuccess: (r: ReceiptReading) => {
-      // Casa cada item lido com o pedido: primeiro pelo código, depois pelo nome.
+      // Casa cada item lido com o pedido: código, outro nome do produto, nome parecido; por último, um nome contido no outro.
       const left = [...order.items];
+      const aliasesOf = new Map((products.data ?? []).map((p) => [p.id, [p.name, ...(p.aliases ?? [])]]));
+      const nextReadAs: Record<string, string> = {};
       const nextArrived: Record<string, boolean> = Object.fromEntries(order.items.map((i) => [i.id, false]));
       const nextCosts = { ...costs };
       const unmatched: Extra[] = [];
       for (const it of r.items) {
-        const idx = left.findIndex(
-          (o) => (it.code && o.code === it.code) || (fold(o.description) && (fold(it.description).includes(fold(o.description)) || fold(o.description).includes(fold(it.description)))),
+        const [best] = matchProduct(
+          it.description,
+          left.map((o) => ({ id: o.id, name: o.description, brand: null, sku: o.code, aliases: o.productId ? aliasesOf.get(o.productId) : [] })),
+          { code: it.code, limit: 1 },
         );
+        let idx = best && best.score >= 40 ? left.findIndex((o) => o.id === best.productId) : -1;
+        if (idx < 0)
+          idx = left.findIndex((o) => fold(o.description) && (fold(it.description).includes(fold(o.description)) || fold(o.description).includes(fold(it.description))));
         if (idx >= 0) {
           const o = left.splice(idx, 1)[0]!;
           nextArrived[o.id] = true;
+          if (fold(it.description) !== fold(o.description)) nextReadAs[o.id] = it.description;
           if (it.unitCostCents !== null) nextCosts[o.id] = centsToInput(it.unitCostCents);
         } else {
           unmatched.push({
@@ -485,6 +512,7 @@ export function ReceiveModal({ order, onClose }: { order: BrandOrder; onClose: (
       }
       setArrived(nextArrived);
       setCosts(nextCosts);
+      setReadAs(nextReadAs);
       setExtras(unmatched);
       const missing = Object.values(nextArrived).filter((v) => !v).length;
       setAiNote({
@@ -508,6 +536,7 @@ export function ReceiveModal({ order, onClose }: { order: BrandOrder; onClose: (
           .map((i) => ({
             itemId: i.id,
             unitCostCents: costs[i.id]?.trim() ? parseBRL(costs[i.id]!) : null,
+            readAs: readAs[i.id] ?? null,
           })),
         extras: extras
           .filter((e) => e.on)

@@ -17,6 +17,7 @@ import {
   centsToInput,
   cx,
   errorMessage,
+  inputClass,
   matchesSearch,
   parseBRL,
   tableClass,
@@ -24,8 +25,9 @@ import {
   thClass,
   useSort,
 } from '@familia/ui';
-import { BRANDS, CATEGORIES, KIND_LABEL, type Product, type ProductKind, formatBRL, marginPct, suggestedPrice } from '../../shared';
-import { BrandDot } from '../brands';
+import { CATEGORIES, KIND_LABEL, type Product, type ProductKind, formatBRL, marginPct, suggestedPrice } from '../../shared';
+import { shrinkImage } from '../api';
+import { BrandDot, brandOptions, useBrands } from '../brands';
 import { useBiz } from '../context';
 import { RowMenu } from '../menu';
 import { Modal } from '../modal';
@@ -35,20 +37,76 @@ type ProductSort = 'name' | 'brand' | 'category' | 'cost' | 'price' | 'margin' |
 const money = (s: string) => (s.trim() === '' ? null : parseBRL(s));
 const intOrNull = (s: string) => (s.trim() === '' ? null : Number.parseInt(s, 10));
 
+function useSettings() {
+  const { api, key } = useBiz();
+  return useQuery({ queryKey: [...key, 'settings'], queryFn: api.settings, staleTime: 5 * 60_000 }).data;
+}
+
+/** Foto do produto: mostra, troca (reduzida no aparelho) ou tira. */
+function ProductPhoto({ product }: { product: Product }) {
+  const { api, key, canWrite } = useBiz();
+  const qc = useQueryClient();
+  const photo = useQuery({
+    queryKey: [...key, 'photo', product.id],
+    queryFn: async () => URL.createObjectURL(await api.photo(product.id)),
+    enabled: Boolean(product.hasPhoto),
+    staleTime: Infinity,
+  });
+  const done = () => {
+    qc.invalidateQueries({ queryKey: [...key, 'products'] });
+    qc.removeQueries({ queryKey: [...key, 'photo', product.id] });
+  };
+  const upload = useMutation({ mutationFn: async (file: File) => api.setPhoto(product.id, await shrinkImage(file)), onSuccess: done });
+  const remove = useMutation({ mutationFn: () => api.removePhoto(product.id), onSuccess: done });
+  const busy = upload.isPending || remove.isPending;
+  return (
+    <div className="flex items-center gap-3 sm:col-span-2">
+      <div className="flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-line bg-card-2 text-xs text-muted">
+        {product.hasPhoto && photo.data ? <img src={photo.data} alt={product.name} className="size-full object-cover" /> : 'sem foto'}
+      </div>
+      {canWrite && (
+        <div className="grid gap-1.5">
+          <label className={cx('inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-line-strong px-3 text-sm font-semibold text-ink hover:border-accent', busy && 'opacity-60')}>
+            {upload.isPending ? 'Enviando…' : product.hasPhoto ? 'Trocar foto' : 'Pôr foto'}
+            <input type="file" accept="image/*" className="sr-only" disabled={busy} onChange={(e) => e.target.files?.[0] && upload.mutate(e.target.files[0])} />
+          </label>
+          {product.hasPhoto && (
+            <button type="button" className="text-left text-xs text-muted hover:text-danger" disabled={busy} onClick={() => remove.mutate()}>
+              Tirar foto
+            </button>
+          )}
+          {(upload.isError || remove.isError) && <span className="text-xs text-danger">{errorMessage(upload.error ?? remove.error)}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const splitAliases = (s: string) =>
+  s
+    .split(/\n|;/)
+    .map((a) => a.trim())
+    .filter(Boolean);
+
 function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: Product; onDone: () => void }) {
   const { api, key } = useBiz();
   const qc = useQueryClient();
+  const brands = useBrands();
+  const settings = useSettings();
   const [name, setName] = useState(product?.name ?? '');
-  const [brand, setBrand] = useState(product?.brand ?? (kind === 'product' ? 'Natura' : ''));
+  const [brand, setBrand] = useState(product?.brand ?? '');
   const [category, setCategory] = useState(product?.category ?? (kind === 'kit' ? 'Kits e cestas' : kind === 'supply' ? 'Embalagens e insumos' : ''));
   const [cost, setCost] = useState(product?.costCents != null && kind !== 'kit' ? centsToInput(product.costCents) : '');
   const [price, setPrice] = useState(product?.priceCents != null ? centsToInput(product.priceCents) : '');
   const [stock, setStock] = useState(product?.stockQty != null ? String(product.stockQty) : '');
   const [min, setMin] = useState(product?.minStock != null ? String(product.minStock) : '');
   const [sku, setSku] = useState(product?.sku ?? '');
+  const [size, setSize] = useState(product?.size ?? '');
+  const [duration, setDuration] = useState(product?.durationDays != null ? String(product.durationDays) : '');
+  const [aliases, setAliases] = useState((product?.aliases ?? []).join('\n'));
   const formId = useId();
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const body = {
         name: name.trim(),
         sku: sku.trim() || null,
@@ -56,14 +114,13 @@ function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: P
         category: category || null,
         priceCents: money(price),
         ...(kind !== 'kit' ? { costCents: money(cost), minStock: intOrNull(min) } : {}),
+        ...(kind === 'product' ? { size: size.trim() || null, durationDays: intOrNull(duration) } : {}),
       };
-      return product
-        ? api.updateProduct(product.id, body)
-        : api.createProduct({
-            kind,
-            ...body,
-            ...(kind !== 'kit' ? { stockQty: intOrNull(stock) } : {}),
-          });
+      if (!product) return api.createProduct({ kind, ...body, ...(kind !== 'kit' ? { stockQty: intOrNull(stock) } : {}) });
+      await api.updateProduct(product.id, body);
+      const next = splitAliases(aliases);
+      if (kind === 'product' && next.join('\n') !== (product.aliases ?? []).join('\n')) await api.setAliases(product.id, next);
+      return { id: product.id };
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: [...key, 'products'] });
@@ -75,6 +132,13 @@ function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: P
     if (name.trim()) save.mutate();
   };
   const m = marginPct(money(cost), money(price));
+  const categoryDays = category ? settings?.categoryDays[category] : undefined;
+  const durationHint = [
+    product?.learnedDays ? `As clientes recompram a cada ~${product.learnedDays} dias.` : null,
+    categoryDays ? `Vazio = ${categoryDays} dias (padrão de ${category}).` : 'Para avisar a recompra.',
+  ]
+    .filter(Boolean)
+    .join(' ');
   return (
     <Modal
       title={product ? `Editar ${product.name}` : `Novo ${KIND_LABEL[kind].toLowerCase()}`}
@@ -85,12 +149,18 @@ function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: P
             Cancelar
           </Button>
           <Button type="submit" form={formId} loading={save.isPending}>
-            {product ? 'Salvar' : 'Cadastrar'}
+            {product ? (product.needsReview ? 'Salvar e marcar conferido' : 'Salvar') : 'Cadastrar'}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+        {product?.needsReview && (
+          <div className="sm:col-span-2">
+            <Notice tone="warn">Cadastrado sozinho (nota, revista ou planilha). Confira nome, marca, código e preço e salve.</Notice>
+          </div>
+        )}
+        {product && kind === 'product' && <ProductPhoto product={product} />}
         <div className="sm:col-span-2">
           <Field label="Nome">
             <Input
@@ -103,18 +173,18 @@ function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: P
           </Field>
         </div>
         {kind === 'product' && (
-          <Field label="Código da marca" hint="Ajuda a conferir o pedido que chega.">
-            <Input value={sku} onChange={(e) => setSku(e.target.value)} inputMode="numeric" maxLength={40} placeholder="ex.: 171117" />
-          </Field>
-        )}
-        {kind === 'product' && (
           <Field label="Marca">
             <Select className="w-full" value={brand} onChange={(e) => setBrand(e.target.value)}>
               <option value="">—</option>
-              {BRANDS.map((b) => (
+              {brandOptions(brands.all, product?.brand).map((b) => (
                 <option key={b}>{b}</option>
               ))}
             </Select>
+          </Field>
+        )}
+        {kind === 'product' && (
+          <Field label="Código da marca" hint="O da revista. Ajuda a conferir o pedido que chega.">
+            <Input value={sku} onChange={(e) => setSku(e.target.value)} inputMode="numeric" maxLength={40} placeholder="ex.: 171117" />
           </Field>
         )}
         <Field label="Categoria">
@@ -125,6 +195,11 @@ function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: P
             ))}
           </Select>
         </Field>
+        {kind === 'product' && (
+          <Field label="Tamanho">
+            <Input value={size} onChange={(e) => setSize(e.target.value)} maxLength={40} placeholder="ex.: 100 ml" />
+          </Field>
+        )}
         {kind !== 'kit' && (
           <Field label="Custo unitário" hint={kind === 'product' ? 'Quanto você paga à marca.' : undefined}>
             <Input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0,00" />
@@ -145,9 +220,103 @@ function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: P
             <Input type="number" min={0} value={min} onChange={(e) => setMin(e.target.value)} placeholder="estoque mínimo" />
           </Field>
         )}
+        {kind === 'product' && (
+          <Field label="Dura quantos dias" hint={durationHint}>
+            <Input type="number" min={1} max={730} value={duration} onChange={(e) => setDuration(e.target.value)} placeholder={product?.learnedDays ? String(product.learnedDays) : 'ex.: 30'} />
+          </Field>
+        )}
+        {product && kind === 'product' && (
+          <div className="sm:col-span-2">
+            <Field label="Outros nomes (um por linha)" hint="Como aparece na nota ou na revista. A próxima leitura acha o produto sozinha.">
+              <textarea className={cx(inputClass, 'min-h-20')} value={aliases} onChange={(e) => setAliases(e.target.value)} maxLength={3000} />
+            </Field>
+          </div>
+        )}
+        {product?.promo && (
+          <p className="text-sm text-ink-2 sm:col-span-2">
+            Na revista ({product.promo.catalogTitle}
+            {product.promo.page ? `, pág. ${product.promo.page}` : ''}): {product.promo.priceCents !== null ? formatBRL(product.promo.priceCents) : 'promoção'}
+            {product.promo.regularPriceCents !== null && <> (de {formatBRL(product.promo.regularPriceCents)})</>}
+            {product.promo.promoText && ` · ${product.promo.promoText}`}
+          </p>
+        )}
         {save.isError && <p className="text-sm text-danger sm:col-span-2">{errorMessage(save.error)}</p>}
       </form>
     </Modal>
+  );
+}
+
+/** Junta um produto duplicado em outro: vendas, pedidos e estoque passam para o escolhido. */
+function MergeModal({ product, all, onDone }: { product: Product; all: Product[]; onDone: () => void }) {
+  const { api, key } = useBiz();
+  const qc = useQueryClient();
+  const [search, setSearch] = useState('');
+  const [into, setInto] = useState('');
+  const options = all.filter((p) => p.id !== product.id && p.kind === product.kind && p.kind !== 'kit' && matchesSearch(search, p.name, p.brand, p.sku, ...(p.aliases ?? []))).slice(0, 50);
+  const target = all.find((p) => p.id === into);
+  const merge = useMutation({
+    mutationFn: () => api.mergeProduct(product.id, into),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: key });
+      onDone();
+    },
+  });
+  return (
+    <Modal
+      title={`Juntar “${product.name}”`}
+      onClose={onDone}
+      footer={
+        <>
+          <Button type="button" variant="outline" onClick={onDone}>
+            Cancelar
+          </Button>
+          <Button type="button" disabled={!into} loading={merge.isPending} onClick={() => merge.mutate()}>
+            Juntar
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <p className="text-sm text-ink-2">
+          Use quando o mesmo produto foi cadastrado duas vezes. Vendas, pedidos, estoque (somado) e revista passam para o escolhido; “{product.name}” vira um outro nome dele e some
+          da lista.
+        </p>
+        <Input type="search" placeholder="Buscar o produto certo…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar produto" />
+        <ul className="grid max-h-72 gap-1 overflow-y-auto">
+          {options.map((p) => (
+            <li key={p.id}>
+              <button
+                type="button"
+                onClick={() => setInto(p.id)}
+                aria-pressed={into === p.id}
+                className={cx('flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-sm', into === p.id ? 'border-accent bg-card-2' : 'border-line hover:border-accent')}
+              >
+                <BrandDot brand={p.brand} />
+                <span className="min-w-0 flex-1 truncate text-ink">{p.name}</span>
+                <span className="text-xs text-muted">{[p.sku, p.stockQty !== null ? `${p.stockQty} un.` : null].filter(Boolean).join(' · ')}</span>
+              </button>
+            </li>
+          ))}
+          {!options.length && <li className="text-sm text-muted">Nenhum produto encontrado.</li>}
+        </ul>
+        {target && (
+          <Notice tone="warn">
+            “{product.name}” será juntado em “{target.name}”. Não dá para desfazer.
+          </Notice>
+        )}
+        {merge.isError && <p className="text-sm text-danger">{errorMessage(merge.error)}</p>}
+      </div>
+    </Modal>
+  );
+}
+
+/** Selo de oferta da revista. */
+function PromoPill({ p }: { p: Product }) {
+  if (!p.promo) return null;
+  return (
+    <span title={`${p.promo.catalogTitle}${p.promo.promoText ? ` · ${p.promo.promoText}` : ''}`}>
+      <Pill tone="accent">{p.promo.discountPct ? `revista −${p.promo.discountPct}%` : 'na revista'}</Pill>
+    </span>
   );
 }
 
@@ -334,12 +503,26 @@ export function Products() {
     });
   const [editing, setEditing] = useState<Product | null>(null);
   const [stocking, setStocking] = useState<Product | null>(null);
+  const [merging, setMerging] = useState<Product | null>(null);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
+  const [brand, setBrand] = useState('');
+  const [onlyReview, setOnlyReview] = useState(false);
+  const [onlyPromo, setOnlyPromo] = useState(false);
   const all = products.data ?? [];
   const ofTab = all.filter((p) => p.kind === tab);
   const categories = [...new Set(ofTab.map((p) => p.category).filter((c): c is string => Boolean(c)))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  const filtered = ofTab.filter((p) => (!category || p.category === category) && matchesSearch(search, p.name, p.brand, p.category, p.sku));
+  const brandsInTab = [...new Set(ofTab.map((p) => p.brand).filter((b): b is string => Boolean(b)))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const filtered = ofTab.filter(
+    (p) =>
+      (!category || p.category === category) &&
+      (!brand || p.brand === brand) &&
+      (!onlyReview || p.needsReview) &&
+      (!onlyPromo || p.promo) &&
+      matchesSearch(search, p.name, p.brand, p.category, p.sku, ...(p.aliases ?? [])),
+  );
+  const toReview = ofTab.filter((p) => p.needsReview).length;
+  const promos = ofTab.filter((p) => p.promo).length;
   const {
     sorted: list,
     sort,
@@ -392,6 +575,24 @@ export function Products() {
           ]}
         />
         <Input type="search" className="w-full sm:w-64" placeholder="Buscar nome, marca…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar" />
+        {tab === 'product' && brandsInTab.length > 1 && (
+          <Select aria-label="Marca" value={brand} onChange={(e) => setBrand(e.target.value)}>
+            <option value="">Todas as marcas</option>
+            {brandsInTab.map((b) => (
+              <option key={b}>{b}</option>
+            ))}
+          </Select>
+        )}
+        {toReview > 0 && (
+          <Button size="sm" variant={onlyReview ? 'primary' : 'outline'} aria-pressed={onlyReview} onClick={() => setOnlyReview((v) => !v)}>
+            A conferir ({toReview})
+          </Button>
+        )}
+        {promos > 0 && (
+          <Button size="sm" variant={onlyPromo ? 'primary' : 'outline'} aria-pressed={onlyPromo} onClick={() => setOnlyPromo((v) => !v)}>
+            Na revista ({promos})
+          </Button>
+        )}
         {categories.length > 0 && (
           <Select aria-label="Categoria" value={category} onChange={(e) => setCategory(e.target.value)}>
             <option value="">Todas as categorias</option>
@@ -404,6 +605,7 @@ export function Products() {
       {creating && <ProductForm kind={tab} onDone={() => setCreating(false)} />}
       {editing && <ProductForm kind={editing.kind} product={editing} onDone={() => setEditing(null)} />}
       {stocking && <StockForm product={stocking} onDone={() => setStocking(null)} />}
+      {merging && <MergeModal product={merging} all={all} onDone={() => setMerging(null)} />}
       {products.isLoading ? (
         <Loading />
       ) : tab === 'kit' ? (
@@ -429,7 +631,13 @@ export function Products() {
                   <BrandDot brand={p.brand} />
                   <button type="button" disabled={!canWrite} onClick={() => setEditing(p)} className="min-w-0 flex-1 text-left">
                     <span className="block truncate text-[15px] font-semibold text-ink">{p.name}</span>
-                    <span className="text-xs text-muted">{[p.brand, p.sku, p.costCents !== null ? `custo ${formatBRL(p.costCents)}` : 'sem custo'].filter(Boolean).join(' · ')}</span>
+                    {(p.needsReview || p.promo) && (
+                      <span className="mt-0.5 flex gap-1">
+                        {p.needsReview && <Pill tone="warn">conferir</Pill>}
+                        <PromoPill p={p} />
+                      </span>
+                    )}
+                    <span className="text-xs text-muted">{[p.brand, p.sku, p.size, p.costCents !== null ? `custo ${formatBRL(p.costCents)}` : 'sem custo'].filter(Boolean).join(' · ')}</span>
                   </button>
                   <span className="text-right">
                     <span className="block font-semibold text-ink tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</span>
@@ -444,6 +652,7 @@ export function Products() {
                           onSelect: () => setStocking(p),
                         },
                         { label: 'Editar', onSelect: () => setEditing(p) },
+                        { label: 'Juntar com outro…', onSelect: () => setMerging(p), hidden: p.kind === 'kit' },
                       ]}
                     />
                   )}
@@ -505,7 +714,12 @@ export function Products() {
                         <Fragment key={p.id}>
                           <tr className={cx(!p.active && 'opacity-50')}>
                             <td className={cx(tdClass, 'max-w-70 truncate text-ink')} title={p.notes ?? p.name}>
-                              {p.name}
+                              <span className="inline-flex items-center gap-1.5">
+                                {p.name}
+                                {p.size && <span className="text-xs text-muted">{p.size}</span>}
+                                {p.needsReview && <Pill tone="warn">conferir</Pill>}
+                                <PromoPill p={p} />
+                              </span>
                             </td>
                             {tab === 'product' && <td className={cx(tdClass, 'text-ink-2')}>{p.brand ?? '—'}</td>}
                             <td className={cx(tdClass, 'text-ink-2')}>{p.category ?? '—'}</td>
@@ -529,6 +743,7 @@ export function Products() {
                                       label: 'Editar',
                                       onSelect: () => setEditing(p),
                                     },
+                                    { label: 'Juntar com outro…', onSelect: () => setMerging(p), hidden: p.kind === 'kit' },
                                   ]}
                                 />
                               )}
