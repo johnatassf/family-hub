@@ -262,7 +262,8 @@ export interface BrandOrder {
 /** O que a IA leu de uma nota, foto ou PDF do pedido que chegou. */
 export interface ReceiptReading {
   brand: string | null;
-  items: { code: string | null; description: string; qty: number; unitCostCents: number | null }[];
+  /** unitPriceCents: preço de venda impresso na nota (preço da revista), quando aparece. */
+  items: { code: string | null; description: string; qty: number; unitCostCents: number | null; unitPriceCents?: number | null }[];
   totalCents: number | null;
 }
 

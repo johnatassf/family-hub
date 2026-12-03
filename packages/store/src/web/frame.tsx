@@ -57,6 +57,7 @@ const ACTIONS = [
   { to: `${BASE}/receber`, label: 'Receber pagamento', hint: 'Alguém pagou o fiado, inteiro ou uma parte' },
   { to: `${BASE}/clientes?novo=1`, label: 'Novo cliente', hint: 'Nome, WhatsApp e aniversário' },
   { to: `${BASE}/produtos?novo=1`, label: 'Novo produto', hint: 'Produto, kit ou insumo' },
+  { to: `${BASE}/produtos?nota=1`, label: 'Cadastrar pela nota', hint: 'PDF da conferência ou foto: a IA lê produtos e códigos' },
   { to: `${BASE}/revistas`, label: 'Revista do ciclo', hint: 'Sobe o PDF e vê as promoções ligadas aos produtos' },
 ];
 

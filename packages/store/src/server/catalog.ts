@@ -3,6 +3,7 @@ import { fail, newId, nowIso } from '@familia/core';
 import { type MatchCandidate, foldKey } from '../shared';
 import { type BizCtx, canWrite } from './access';
 import { type FilesEnv, deleteFiles, getFile, putFile } from './files';
+import { resolveBrand } from './brands';
 import { ownProduct } from './service';
 
 /** Produtos (e apelidos) para casar textos lidos. Só produtos e kits ativos. */
@@ -106,4 +107,96 @@ export async function removePhoto(env: FilesEnv, db: D1Database, biz: BizCtx, pr
   await ownProduct(db, biz, productId);
   await deleteFiles(env, [photoKey(biz.businessId, productId)]);
   await db.prepare(`UPDATE biz_products SET photo_key = NULL, updated_at = ? WHERE id = ?`).bind(nowIso(), productId).run();
+}
+
+// ---------- Cadastro pela nota / PDF da compra ----------
+
+export interface ImportItem {
+  /** Produto do cadastro escolhido na conferência; vazio = cadastrar novo. */
+  productId?: string | null;
+  name: string;
+  code?: string | null;
+  /** Como a nota escreveu (vira outro nome do produto). */
+  readAs?: string | null;
+  qty: number;
+  unitCostCents?: number | null;
+  priceCents?: number | null;
+  category?: string | null;
+  size?: string | null;
+}
+
+/**
+ * Cadastra de uma vez os produtos lidos na nota ou no PDF da compra (já conferidos na tela).
+ * Novo: entra com código, custo e preço; sem preço fica "a conferir". Já cadastrado: completa código, custo e preço que faltam
+ * e guarda o nome da nota como outro nome. Com `addStock`, a quantidade entra no estoque como compra (custo médio).
+ */
+export async function importProducts(db: D1Database, biz: BizCtx, input: { brand?: string | null; addStock: boolean; items: ImportItem[] }) {
+  canWrite(biz);
+  if (!input.items.length) fail(400, 'VALIDATION', 'Nenhum item para cadastrar.');
+  const brand = await resolveBrand(db, biz.businessId, input.brand);
+  const { results } = await db
+    .prepare(`SELECT id, kind, name, sku, brand_id, stock_qty, cost_cents, price_cents FROM biz_products WHERE business_id = ?`)
+    .bind(biz.businessId)
+    .all<{ id: string; kind: string; name: string; sku: string | null; brand_id: string | null; stock_qty: number | null; cost_cents: number | null; price_cents: number | null }>();
+  const byId = new Map(results.map((p) => [p.id, { ...p }]));
+  const codeKey = (code: string, brandId: string | null) => `${brandId ?? ''}|${code}`;
+  const byCode = new Map(results.filter((p) => p.sku).map((p) => [codeKey(p.sku!, p.brand_id), p.id]));
+  const now = nowIso();
+  const b = biz.businessId;
+  const stmts: D1PreparedStatement[] = [];
+  const touched = new Set<string>();
+  let created = 0;
+  let units = 0;
+  for (const it of input.items) {
+    const code = it.code?.replace(/\D/g, '') || null;
+    let pid = it.productId ?? null;
+    if (pid && !byId.has(pid)) fail(404, 'NOT_FOUND', `Produto não encontrado: ${it.name}.`);
+    // Código que já existe na marca é o mesmo produto, mesmo que a tela não tenha achado.
+    if (!pid && code) pid = byCode.get(codeKey(code, brand?.id ?? null)) ?? null;
+    const qty = input.addStock ? Math.max(0, it.qty) : 0;
+    if (!pid) {
+      pid = newId();
+      created++;
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO biz_products (id, business_id, kind, name, brand, brand_id, category, sku, cost_cents, price_cents, stock_qty, active, size, needs_review, notes, created_at, updated_at)
+             VALUES (?, ?, 'product', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'Cadastrado pela nota da compra', ?, ?)`,
+          )
+          .bind(pid, b, it.name.trim(), brand?.name ?? null, brand?.id ?? null, it.category ?? null, code, it.unitCostCents ?? null, it.priceCents ?? null, qty || null, it.size?.trim() || null, it.priceCents == null ? 1 : 0, now, now),
+      );
+      byId.set(pid, { id: pid, kind: 'product', name: it.name.trim(), sku: code, brand_id: brand?.id ?? null, stock_qty: qty || null, cost_cents: it.unitCostCents ?? null, price_cents: it.priceCents ?? null });
+      if (code) byCode.set(codeKey(code, brand?.id ?? null), pid);
+      // Nome corrigido na conferência: o da nota vira outro nome, para a próxima leitura achar.
+      const alias = it.readAs ? aliasStatement(db, b, pid, it.name, it.readAs, 'receipt') : null;
+      if (alias) stmts.push(alias);
+    } else {
+      const p = byId.get(pid)!;
+      if (p.kind === 'kit') fail(400, 'VALIDATION', `“${p.name}” é um kit: escolha um produto.`);
+      const old = p.stock_qty ?? 0;
+      if (qty > 0) {
+        if (it.unitCostCents != null) p.cost_cents = old > 0 && p.cost_cents !== null ? Math.round((p.cost_cents * old + it.unitCostCents * qty) / (old + qty)) : it.unitCostCents;
+        p.stock_qty = old + qty;
+      } else if (p.cost_cents === null && it.unitCostCents != null) p.cost_cents = it.unitCostCents;
+      // Preço do cadastro não muda pela nota; só preenche quando falta.
+      if (p.price_cents === null && it.priceCents != null) p.price_cents = it.priceCents;
+      if (!p.sku && code && !byCode.has(codeKey(code, p.brand_id))) {
+        p.sku = code;
+        byCode.set(codeKey(code, p.brand_id), pid);
+      }
+      touched.add(pid);
+      const alias = aliasStatement(db, b, pid, p.name, it.readAs || it.name, 'receipt');
+      if (alias) stmts.push(alias);
+    }
+    if (qty > 0) {
+      units += qty;
+      stmts.push(db.prepare(`INSERT INTO biz_stock_moves (id, business_id, product_id, qty_delta, reason, created_at) VALUES (?, ?, ?, ?, 'purchase', ?)`).bind(newId(), b, pid, qty, now));
+    }
+  }
+  for (const id of touched) {
+    const p = byId.get(id)!;
+    stmts.push(db.prepare(`UPDATE biz_products SET stock_qty = ?, cost_cents = ?, price_cents = ?, sku = ?, updated_at = ? WHERE id = ?`).bind(p.stock_qty, p.cost_cents, p.price_cents, p.sku, now, id));
+  }
+  await db.batch(stmts);
+  return { created, updated: touched.size, units };
 }

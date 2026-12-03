@@ -48,6 +48,16 @@ export interface ProductInput {
 export type BrandInput = Partial<Omit<Brand, 'id' | 'products'>> & { name: string };
 export type CycleInput = Omit<Cycle, 'id' | 'brand'>;
 export type PartResult = { part: number; status: 'done' | 'error'; items: number; error: string | null };
+/** Item da nota já conferido; productId vazio = cadastrar novo. */
+export type ImportProductItem = {
+  productId?: string | null;
+  name: string;
+  code?: string | null;
+  readAs?: string | null;
+  qty: number;
+  unitCostCents?: number | null;
+  priceCents?: number | null;
+};
 
 export interface PayableInput {
   supplier: string;
@@ -109,6 +119,8 @@ export function storeApi(bid: string) {
     deliver: (d: { customerId: string; itemIds: string[]; paymentMethod: PaymentMethod; dueDate?: string | null; discountCents?: number }) =>
       apiFetch<{ id: string; totalCents: number }>(`${b}/deliveries`, { method: 'POST', body: d }),
     readReceipt: (f: { mediaType: string; data: string }) => apiFetch<ReceiptReading>(`${b}/ai/read`, { method: 'POST', body: f }),
+    importProducts: (x: { brand?: string | null; addStock: boolean; items: ImportProductItem[] }) =>
+      apiFetch<{ created: number; updated: number; units: number }>(`${b}/products/import`, { method: 'POST', body: x }),
     aiUsage: () => apiFetch<{ enabled: boolean; model: string; readings: number; catalogParts: number; usd: number }>(`${b}/ai/usage`),
     // Marcas, ciclos e configurações
     brands: () => apiFetch<Brand[]>(`${b}/brands`),

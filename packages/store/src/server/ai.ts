@@ -27,6 +27,7 @@ const ReadingSchema = z.object({
       description: z.string(),
       qty: z.number().int(),
       unit_cost: z.number().nullable(),
+      unit_price: z.number().nullable(),
     }),
   ),
   total: z.number().nullable(),
@@ -37,7 +38,8 @@ Liste cada produto que veio, na ordem do documento:
 - code: o código do produto (só os dígitos), ou null se não aparecer;
 - description: o nome do produto como está escrito;
 - qty: a quantidade (inteiro);
-- unit_cost: o valor unitário pago pela revendedora, em reais (número com ponto decimal), ou null se não aparecer.
+- unit_cost: o valor unitário pago pela revendedora, em reais (número com ponto decimal), ou null se não aparecer;
+- unit_price: o preço de venda ao cliente (preço da revista/catálogo/sugerido), em reais, ou null se não aparecer.
 brand: a marca do pedido, se der para saber. total: o valor total do pedido em reais, ou null.
 Não invente itens: se algo estiver ilegível, deixe de fora.`;
 
@@ -71,7 +73,7 @@ export async function readReceipt(env: AiEnv, db: D1Database, biz: BizCtx, file:
     brand: out!.brand,
     items: out!.items
       .filter((i) => i.description.trim() && i.qty > 0)
-      .map((i) => ({ code: i.code?.replace(/\D/g, '') || null, description: i.description.trim(), qty: Math.min(i.qty, 1000), unitCostCents: cents(i.unit_cost) })),
+      .map((i) => ({ code: i.code?.replace(/\D/g, '') || null, description: i.description.trim(), qty: Math.min(i.qty, 1000), unitCostCents: cents(i.unit_cost), unitPriceCents: cents(i.unit_price) })),
     totalCents: cents(out!.total),
   };
 }

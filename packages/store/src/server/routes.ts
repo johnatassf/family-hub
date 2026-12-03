@@ -378,6 +378,38 @@ function registerCatalogRoutes(b: Hono<StoreEnv>) {
   b.get('/settings', async (c) => c.json(await brands.getSettings(c.env.DB, c.var.biz.businessId)));
   b.patch('/settings', async (c) => c.json(await brands.updateSettings(c.env.DB, c.var.biz, await parseJson(c.req.raw, settingsSchema))));
 
+  // Cadastro pela nota / PDF / foto da compra, já conferido na tela.
+  b.post('/products/import', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z
+        .object({
+          brand: text(40).nullable().optional(),
+          addStock: z.boolean(),
+          items: z
+            .array(
+              z
+                .object({
+                  productId: id.nullable().optional(),
+                  name: text(120).min(1),
+                  code: text(40).nullable().optional(),
+                  readAs: text(200).nullable().optional(),
+                  qty: z.number().int().min(0).max(10000),
+                  unitCostCents: money.nullable().optional(),
+                  priceCents: money.nullable().optional(),
+                  category: z.enum(CATEGORIES).nullable().optional(),
+                  size: text(40).nullable().optional(),
+                })
+                .strict(),
+            )
+            .min(1)
+            .max(300),
+        })
+        .strict(),
+    );
+    return c.json(await catalog.importProducts(c.env.DB, c.var.biz, body), 201);
+  });
+
   // Catálogo: apelidos, juntar duplicados e foto.
   b.put('/products/:id/aliases', async (c) => {
     const { aliases } = await parseJson(c.req.raw, z.object({ aliases: z.array(text(200)).max(30) }).strict());

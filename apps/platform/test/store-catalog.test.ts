@@ -109,6 +109,44 @@ describe('catálogo', () => {
     await call('DELETE', `${base()}/products/${p}/photo`);
     expect((await api(`${base()}/products/${p}/photo`, { session: lari })).status).toBe(404);
   });
+
+  it('cadastra pela nota da compra: novos com código, já cadastrados com custo médio e outro nome', async () => {
+    const kaiak = (await post(`${base()}/products`, { kind: 'product', name: 'Kaiak Masculino', brand: 'Natura', costCents: 8000, priceCents: 12000, stockQty: 2 })).id;
+    const luna = (await post(`${base()}/products`, { kind: 'product', name: 'Luna Radiante', brand: 'Natura', sku: '84321', priceCents: 15000 })).id;
+    const r = await post(`${base()}/products/import`, {
+      brand: 'natura',
+      addStock: true,
+      items: [
+        // Já cadastrado, escolhido na conferência: soma estoque (custo médio), ganha código e o nome da nota.
+        { productId: kaiak, name: 'Kaiak Masculino', code: '171117', readAs: 'KAIAK DES COL MASC 100ML', qty: 1, unitCostCents: 9000, priceCents: 13000 },
+        // Código que já existe na marca: é o mesmo produto, sem duplicar; completa o custo que faltava.
+        { name: 'LUNA RADIANTE 75ML', code: '84321', qty: 2, unitCostCents: 7000 },
+        // Novo com preço; novo sem preço fica a conferir; nome corrigido guarda o da nota.
+        { name: 'Ekos Maracujá Óleo', code: '00987', readAs: 'EKOS OLEO TRIF MARACUJA', qty: 3, unitCostCents: 3000, priceCents: 5000 },
+        { name: 'Tododia Ameixa', code: '55555', qty: 0 },
+      ],
+    });
+    expect(r).toEqual({ created: 2, updated: 2, units: 6 });
+    const prods = (await get(`${base()}/products`)) as {
+      id: string; name: string; brand: string; sku: string | null; stockQty: number | null; costCents: number | null; priceCents: number | null; needsReview: boolean; aliases: string[];
+    }[];
+    expect(prods).toHaveLength(4);
+    // Preço do cadastro não muda pela nota.
+    expect(prods.find((p) => p.id === kaiak)).toMatchObject({ sku: '171117', stockQty: 3, costCents: 8333, priceCents: 12000, aliases: ['KAIAK DES COL MASC 100ML'] });
+    expect(prods.find((p) => p.id === luna)).toMatchObject({ stockQty: 2, costCents: 7000, priceCents: 15000, aliases: ['LUNA RADIANTE 75ML'] });
+    expect(prods.find((p) => p.name === 'Ekos Maracujá Óleo')).toMatchObject({ brand: 'Natura', sku: '00987', stockQty: 3, costCents: 3000, priceCents: 5000, needsReview: false, aliases: ['EKOS OLEO TRIF MARACUJA'] });
+    expect(prods.find((p) => p.name === 'Tododia Ameixa')).toMatchObject({ stockQty: null, priceCents: null, needsReview: true });
+
+    // Sem entrada no estoque: só cadastra/completa, o estoque não muda.
+    await post(`${base()}/products/import`, { brand: 'Natura', addStock: false, items: [{ name: 'Kaiak', code: '171117', qty: 5, unitCostCents: 1 }] });
+    const again = (await get(`${base()}/products`)) as { id: string; stockQty: number | null; costCents: number | null }[];
+    expect(again).toHaveLength(4);
+    expect(again.find((p) => p.id === kaiak)).toMatchObject({ stockQty: 3, costCents: 8333 });
+
+    // Marca desconhecida e lista vazia são recusadas.
+    expect((await api(`${base()}/products/import`, { method: 'POST', session: lari, body: { brand: 'Marca Nenhuma', addStock: true, items: [{ name: 'X', qty: 1 }] } })).status).toBe(400);
+    expect((await api(`${base()}/products/import`, { method: 'POST', session: lari, body: { addStock: true, items: [] } })).status).toBe(400);
+  });
 });
 
 describe('revista do ciclo', () => {

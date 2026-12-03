@@ -30,6 +30,7 @@ import { shrinkImage } from '../api';
 import { BrandDot, brandOptions, useBrands } from '../brands';
 import { useBiz } from '../context';
 import { RowMenu } from '../menu';
+import { ImportNoteModal } from '../importNote';
 import { Modal } from '../modal';
 
 type ProductSort = 'name' | 'brand' | 'category' | 'cost' | 'price' | 'margin' | 'stock' | 'sold';
@@ -501,6 +502,10 @@ export function Products() {
     setParams((p) => (on ? p.set('novo', '1') : p.delete('novo'), p), {
       replace: true,
     });
+  // Cadastrar pela nota da compra (PDF ou foto): /loja/produtos?nota=1
+  const importing = params.get('nota') === '1' && canWrite;
+  const setImporting = (on: boolean) => setParams((p) => (on ? p.set('nota', '1') : p.delete('nota'), p), { replace: true });
+  const [imported, setImported] = useState<string | null>(null);
   const [editing, setEditing] = useState<Product | null>(null);
   const [stocking, setStocking] = useState<Product | null>(null);
   const [merging, setMerging] = useState<Product | null>(null);
@@ -550,8 +555,20 @@ export function Products() {
         eyebrow={business.name}
         title="Produtos e kits"
         description="Produtos de revenda, kits e cestas montados por você, e insumos (caixas, laços, papel)."
-        actions={canWrite && <Button onClick={() => setCreating(true)}>+ {KIND_LABEL[tab]}</Button>}
+        actions={
+          canWrite && (
+            <>
+              {tab === 'product' && (
+                <Button variant="outline" onClick={() => setImporting(true)}>
+                  📄 Cadastrar pela nota
+                </Button>
+              )}
+              <Button onClick={() => setCreating(true)}>+ {KIND_LABEL[tab]}</Button>
+            </>
+          )
+        }
       />
+      {imported && <Notice tone="success">{imported}</Notice>}
       {products.isError && <Notice tone="error">{errorMessage(products.error)}</Notice>}
       {noCost > 0 && tab === 'product' && <Notice tone="warn">{noCost} produto(s) sem custo: o lucro e o custo dos kits ficam incompletos até você preencher.</Notice>}
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -605,6 +622,15 @@ export function Products() {
       {creating && <ProductForm kind={tab} onDone={() => setCreating(false)} />}
       {editing && <ProductForm kind={editing.kind} product={editing} onDone={() => setEditing(null)} />}
       {stocking && <StockForm product={stocking} onDone={() => setStocking(null)} />}
+      {importing && (
+        <ImportNoteModal
+          products={all}
+          onDone={(msg) => {
+            setImporting(false);
+            if (msg) setImported(msg);
+          }}
+        />
+      )}
       {merging && <MergeModal product={merging} all={all} onDone={() => setMerging(null)} />}
       {products.isLoading ? (
         <Loading />
