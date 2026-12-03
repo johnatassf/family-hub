@@ -1,24 +1,52 @@
-import { Card, PageHeader, Segmented } from '@familia/ui';
+import { useQuery } from '@tanstack/react-query';
+import { Card, PageHeader, Pill, Segmented } from '@familia/ui';
 import { useBiz } from '../context';
 import { THEME_LABEL, type ThemeMode, setThemeMode, useThemeMode } from '../theme';
 import { Access } from './Access';
 
-/** Configurações da loja: aparência (neste aparelho) e quem tem acesso. */
+/** Leitura da nota por IA: se está ligada e quanto custou no mês. */
+function AiCard() {
+  const { api, key } = useBiz();
+  const usage = useQuery({
+    queryKey: [...key, 'ai-usage'],
+    queryFn: api.aiUsage,
+  }).data;
+  if (!usage) return null;
+  return (
+    <Card title="Leitura da nota por IA" actions={<Pill tone={usage.enabled ? 'accent' : 'neutral'}>{usage.enabled ? 'Ligada' : 'Desligada'}</Pill>}>
+      {usage.enabled ? (
+        <p className="text-sm text-ink-2">
+          Este mês: <b className="text-ink">{usage.readings}</b> leitura(s), cerca de <b className="text-ink">US$ {usage.usd.toFixed(2)}</b>.
+        </p>
+      ) : (
+        <p className="text-sm text-muted">Sem a chave da IA, a conferência do pedido que chegou é feita marcando os itens à mão.</p>
+      )}
+    </Card>
+  );
+}
+
+/** Configurações da loja: aparência (neste aparelho), IA e quem tem acesso. */
 export function Config() {
   const { business } = useBiz();
   const mode = useThemeMode();
   return (
     <>
       <PageHeader eyebrow={business.name} title="Configurações" />
-      <Card title="Aparência">
-        <p className="mb-3 text-sm text-muted">Vale só neste aparelho. “Automático” segue o modo claro ou escuro do celular ou do computador.</p>
-        <Segmented<ThemeMode>
-          label="Tema"
-          value={mode}
-          onChange={setThemeMode}
-          options={(Object.keys(THEME_LABEL) as ThemeMode[]).map((m) => ({ value: m, label: THEME_LABEL[m] }))}
-        />
-      </Card>
+      <div className="grid gap-5">
+        <Card title="Aparência">
+          <p className="mb-3 text-sm text-muted">Vale só neste aparelho. “Automático” segue o modo claro ou escuro do celular ou do computador.</p>
+          <Segmented<ThemeMode>
+            label="Tema"
+            value={mode}
+            onChange={setThemeMode}
+            options={(Object.keys(THEME_LABEL) as ThemeMode[]).map((m) => ({
+              value: m,
+              label: THEME_LABEL[m],
+            }))}
+          />
+        </Card>
+        <AiCard />
+      </div>
       <Access embedded />
     </>
   );

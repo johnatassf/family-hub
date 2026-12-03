@@ -1,4 +1,4 @@
-// Moldura da loja: tema, menu inferior do celular (Início · Clientes · ➕ · Vendas · Mais) e a folha de ações do ➕.
+// Moldura da loja: tema, menu inferior do celular (Início · Clientes · ➕ · Pedidos · Mais) e a folha de ações do ➕.
 // No computador quem navega é o menu lateral do app (a lista `nav` do módulo); aqui só entra o que é do celular.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
@@ -22,6 +22,7 @@ const ICON: Record<string, ReactNode> = {
     </>
   ),
   vendas: <path d="M3 3v18h18M7 15l4-4 3 3 5-6" />,
+  pedidos: <path d="M6 2h12l2 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7zM4 7h16M9 11a3 3 0 0 0 6 0" />,
   mais: <path d="M4 6h16M4 12h16M4 18h16" />,
 };
 
@@ -32,7 +33,7 @@ export const Icon = ({ name, size = 22 }: { name: keyof typeof ICON | string; si
 );
 
 /** Páginas que ficam no "Mais": o item Mais acende nelas. */
-const UNDER_MORE = ['mais', 'receber', 'produtos', 'boletos', 'config', 'acesso'];
+const UNDER_MORE = ['mais', 'vendas', 'receber', 'produtos', 'boletos', 'config', 'acesso'];
 
 function Tab({ to, label, icon, end, active }: { to: string; label: string; icon: string; end?: boolean; active?: boolean }) {
   return (
@@ -51,6 +52,8 @@ function Tab({ to, label, icon, end, active }: { to: string; label: string; icon
 
 const ACTIONS = [
   { to: `${BASE}/vender`, label: 'Nova venda', hint: 'Vendeu na hora: escolhe os produtos e cobra' },
+  { to: `${BASE}/pedidos?novo=1`, label: 'Novo pedido', hint: 'Alguém encomendou algo que você vai pedir à marca' },
+  { to: `${BASE}/pedidos?aba=marca`, label: 'Chegou mercadoria', hint: 'Confere a caixa (foto da nota) e põe no estoque' },
   { to: `${BASE}/receber`, label: 'Receber pagamento', hint: 'Alguém pagou o fiado, inteiro ou uma parte' },
   { to: `${BASE}/clientes?novo=1`, label: 'Novo cliente', hint: 'Nome, WhatsApp e aniversário' },
   { to: `${BASE}/produtos?novo=1`, label: 'Novo produto', hint: 'Produto, kit ou insumo' },
@@ -127,7 +130,7 @@ export function BottomNav({ canWrite }: { canWrite: boolean }) {
         ) : (
           <span />
         )}
-        <Tab to={`${BASE}/vendas`} label="Vendas" icon="vendas" />
+        <Tab to={`${BASE}/pedidos`} label="Pedidos" icon="pedidos" />
         <Tab to={`${BASE}/mais`} label="Mais" icon="mais" active={UNDER_MORE.includes(section)} />
       </nav>
       {open && <ActionSheet onClose={close} />}

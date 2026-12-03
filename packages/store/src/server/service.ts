@@ -515,6 +515,8 @@ export async function cancelSale(db: D1Database, biz: BizCtx, saleId: string) {
   const now = nowIso();
   await db.batch([
     db.prepare(`UPDATE biz_sales SET status = 'canceled', updated_at = ? WHERE id = ?`).bind(now, saleId),
+    // Entrega de encomenda cancelada: os itens voltam a "chegou", para entregar de novo.
+    db.prepare(`UPDATE biz_order_items SET status = 'arrived', sale_id = NULL, updated_at = ? WHERE sale_id = ? AND business_id = ?`).bind(now, saleId, biz.businessId),
     ...moves.flatMap((m) => [
       db.prepare(`UPDATE biz_products SET stock_qty = stock_qty - ?, updated_at = ? WHERE id = ? AND stock_qty IS NOT NULL`).bind(m.qty_delta, now, m.product_id),
       db.prepare(`INSERT INTO biz_stock_moves (id, business_id, product_id, qty_delta, reason, ref_id, created_at) VALUES (?, ?, ?, ?, 'cancel', ?, ?)`).bind(newId(), biz.businessId, m.product_id, -m.qty_delta, saleId, now),
@@ -540,7 +542,7 @@ export async function listPayables(db: D1Database, biz: BizCtx, status?: 'open' 
   const { results } = await db
     .prepare(
       `SELECT id, supplier, description, due_date AS dueDate, amount_cents AS amountCents, status, paid_cents AS paidCents,
-              paid_date AS paidDate, shared, notes
+              paid_date AS paidDate, shared, notes, brand_order_id AS brandOrderId
          FROM biz_payables WHERE business_id = ? ${status ? 'AND status = ?' : ''}
         ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, ${status === 'paid' ? 'due_date DESC' : 'due_date ASC'}`,
     )

@@ -8,5 +8,8 @@
     "./web": "./src/web/index.tsx",
     "./shared": "./src/shared.ts",
     "./import": "./src/import.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
   }
 }

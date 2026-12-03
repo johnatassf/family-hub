@@ -16,6 +16,8 @@ export type ErrorCode =
   | 'CONFLICT'
   | 'BAD_ORIGIN'
   | 'UPSTREAM'
+  /** Loja: a leitura por IA não está ligada (falta a chave). */
+  | 'AI_NOT_CONFIGURED'
   | 'INTERNAL';
 
 export interface ApiErrorBody {

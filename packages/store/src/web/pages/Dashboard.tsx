@@ -114,6 +114,7 @@ export function Dashboard() {
   const openBills = useQuery({ queryKey: [...key, 'payables', 'open'], queryFn: () => api.payables('open') });
   const monthSales = useQuery({ queryKey: [...key, 'sales', 'month', month], queryFn: () => api.sales({ month }) });
   const products = useQuery({ queryKey: [...key, 'products'], queryFn: api.products });
+  const orders = useQuery({ queryKey: [...key, 'orders'], queryFn: () => api.orders() });
   const data = d.data;
 
   // Pendências: fiado vencido ou vencendo, boletos da semana, aniversários próximos, estoque acabando.
@@ -150,6 +151,32 @@ export function Dashboard() {
         action: 'Pagar',
       });
     }
+    // Encomendas: o que chegou e falta entregar; o que as clientes pediram e ainda não foi pedido à marca.
+    const items = orders.data ?? [];
+    const arrived = items.filter((i) => i.status === 'arrived' && i.customerId);
+    if (arrived.length) {
+      const names = [...new Set(arrived.map((i) => i.customerName ?? 'Cliente'))];
+      out.push({
+        key: 'entregar',
+        tone: 'accent',
+        title: `Entregar para ${names.length} cliente(s)`,
+        sub: names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : ''),
+        to: '/loja/pedidos?aba=entregar',
+        action: 'Entregar',
+      });
+    }
+    const pending = items.filter((i) => i.status === 'pending');
+    if (pending.length) {
+      const brands = [...new Set(pending.map((i) => i.brand ?? 'Outra'))];
+      out.push({
+        key: 'pedir',
+        tone: 'warn',
+        title: `${pending.length} item(ns) para pedir à marca`,
+        sub: brands.join(', '),
+        to: '/loja/pedidos?aba=pedir',
+        action: 'Pedir',
+      });
+    }
     if (data && month === today.slice(0, 7)) {
       const day = Number(today.slice(8));
       for (const c of data.birthdays) {
@@ -179,7 +206,7 @@ export function Dashboard() {
         });
     }
     return out;
-  }, [openSales.data, openBills.data, data, month, today]);
+  }, [openSales.data, openBills.data, orders.data, data, month, today]);
 
   // Vendas do mês por marca (a marca do produto vendido; avulso e sem marca juntos).
   const byBrand = useMemo(() => {

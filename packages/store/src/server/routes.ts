@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { parseJson } from '@familia/core';
 import { BRANDS, CATEGORIES, PAYMENT_METHODS } from '../shared';
 import { type StoreEnv, requireBusiness, todayBR } from './access';
+import * as ai from './ai';
+import * as orders from './orders';
 import * as svc from './service';
 
 const id = z.string().min(1).max(100);
@@ -177,6 +179,113 @@ export function storeRoutes() {
     return c.json(await svc.importSpreadsheet(c.env.DB, c.var.biz, wb, c.var.ctx.householdId), 201);
   });
 
+  registerOrderRoutes(b);
   r.route('/b/:bid', b);
   return r;
+}
+
+// ---------- Fase 2: pedidos, pedido à marca, recebimento, entrega e IA ----------
+
+const brand = z.enum(BRANDS);
+const orderItemSchema = z
+  .object({
+    productId: id.nullable().optional(),
+    brand: brand.nullable().optional(),
+    code: text(40).nullable().optional(),
+    description: text(200).min(1),
+    qty: z.number().int().min(1).max(1000),
+    unitPriceCents: money.nullable().optional(),
+    unitCostCents: money.nullable().optional(),
+    notes: text(500).nullable().optional(),
+  })
+  .strict();
+
+function registerOrderRoutes(b: Hono<StoreEnv>) {
+  b.get('/orders', async (c) => {
+    const cid = id.safeParse(c.req.query('customerId'));
+    return c.json(await orders.listOrderItems(c.env.DB, c.var.biz, { customerId: cid.success ? cid.data : undefined, all: c.req.query('all') === '1' }));
+  });
+  b.post('/orders', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z.object({ customerId: id.nullable().optional(), cycle: text(20).nullable().optional(), items: z.array(orderItemSchema).min(1).max(100) }).strict(),
+    );
+    return c.json(await orders.createOrder(c.env.DB, c.var.biz, body), 201);
+  });
+  b.patch('/orders/items/:id', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      orderItemSchema
+        .partial()
+        .extend({ status: z.enum(['pending', 'unavailable', 'canceled']).optional(), customerId: id.nullable().optional(), cycle: text(20).nullable().optional() })
+        .strict(),
+    );
+    await orders.updateOrderItem(c.env.DB, c.var.biz, c.req.param('id'), body);
+    return c.json({ ok: true });
+  });
+
+  b.get('/brand-orders', async (c) => c.json(await orders.listBrandOrders(c.env.DB, c.var.biz)));
+  b.post('/brand-orders', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z
+        .object({
+          brand: text(40).min(1),
+          cycle: text(20).nullable().optional(),
+          date: day,
+          itemIds: z.array(id).min(1).max(300),
+          notes: text(500).nullable().optional(),
+          bills: z.array(z.object({ dueDate: day, amountCents: money.min(1) }).strict()).max(12).optional(),
+        })
+        .strict(),
+    );
+    return c.json(await orders.placeBrandOrder(c.env.DB, c.var.biz, body), 201);
+  });
+  b.delete('/brand-orders/:id', async (c) => {
+    await orders.undoBrandOrder(c.env.DB, c.var.biz, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  b.post('/brand-orders/:id/receive', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z
+        .object({
+          date: day,
+          arrived: z.array(z.object({ itemId: id, unitCostCents: money.nullable().optional() }).strict()).max(300),
+          extras: z
+            .array(z.object({ description: text(200).min(1), code: text(40).nullable().optional(), qty: z.number().int().min(1).max(1000), unitCostCents: money.nullable().optional(), unitPriceCents: money.nullable().optional() }).strict())
+            .max(100)
+            .optional(),
+        })
+        .strict(),
+    );
+    return c.json(await orders.receiveBrandOrder(c.env.DB, c.var.biz, c.req.param('id'), body));
+  });
+
+  b.post('/deliveries', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z
+        .object({
+          customerId: id,
+          itemIds: z.array(id).min(1).max(100),
+          paymentMethod: z.enum(PAYMENT_METHODS),
+          dueDate: day.nullable().optional(),
+          discountCents: money.optional(),
+          date: day.optional(),
+        })
+        .strict(),
+    );
+    return c.json(await orders.deliverItems(c.env.DB, c.var.biz, body), 201);
+  });
+
+  // Arquivo em base64: foto (já reduzida no aparelho) ou PDF de até ~4 MB.
+  b.post('/ai/read', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z.object({ mediaType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']), data: z.string().min(10).max(6_000_000) }).strict(),
+    );
+    return c.json(await ai.readReceipt(c.env, c.env.DB, c.var.biz, body));
+  });
+  b.get('/ai/usage', async (c) => c.json(await ai.aiUsage(c.env, c.env.DB, c.var.biz, todayBR().slice(0, 7))));
 }

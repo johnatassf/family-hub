@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { type FormEvent, Fragment, useEffect, useState } from 'react';
+import { type FormEvent, Fragment, useId, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   Button,
@@ -25,7 +25,10 @@ import {
   useSort,
 } from '@familia/ui';
 import { BRANDS, CATEGORIES, KIND_LABEL, type Product, type ProductKind, formatBRL, marginPct, suggestedPrice } from '../../shared';
+import { BrandDot } from '../brands';
 import { useBiz } from '../context';
+import { RowMenu } from '../menu';
+import { Modal } from '../modal';
 
 type ProductSort = 'name' | 'brand' | 'category' | 'cost' | 'price' | 'margin' | 'stock' | 'sold';
 
@@ -42,16 +45,25 @@ function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: P
   const [price, setPrice] = useState(product?.priceCents != null ? centsToInput(product.priceCents) : '');
   const [stock, setStock] = useState(product?.stockQty != null ? String(product.stockQty) : '');
   const [min, setMin] = useState(product?.minStock != null ? String(product.minStock) : '');
+  const [sku, setSku] = useState(product?.sku ?? '');
+  const formId = useId();
   const save = useMutation({
     mutationFn: () => {
       const body = {
         name: name.trim(),
+        sku: sku.trim() || null,
         brand: brand || null,
         category: category || null,
         priceCents: money(price),
         ...(kind !== 'kit' ? { costCents: money(cost), minStock: intOrNull(min) } : {}),
       };
-      return product ? api.updateProduct(product.id, body) : api.createProduct({ kind, ...body, ...(kind !== 'kit' ? { stockQty: intOrNull(stock) } : {}) });
+      return product
+        ? api.updateProduct(product.id, body)
+        : api.createProduct({
+            kind,
+            ...body,
+            ...(kind !== 'kit' ? { stockQty: intOrNull(stock) } : {}),
+          });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: [...key, 'products'] });
@@ -64,60 +76,78 @@ function ProductForm({ kind, product, onDone }: { kind: ProductKind; product?: P
   };
   const m = marginPct(money(cost), money(price));
   return (
-    <form onSubmit={submit} className="grid gap-3 rounded-xl border border-line bg-card-2/40 p-4 sm:grid-cols-2 lg:grid-cols-4">
-      <div className="sm:col-span-2">
-        <Field label="Nome">
-          <Input value={name} onChange={(e) => setName(e.target.value)} required maxLength={120} autoFocus placeholder={kind === 'kit' ? 'ex.: Cesta Dia das Mães' : kind === 'supply' ? 'ex.: Caixa presente M' : 'ex.: Kaiak Pulso 100ml'} />
-        </Field>
-      </div>
-      {kind === 'product' && (
-        <Field label="Marca">
-          <Select className="w-full" value={brand} onChange={(e) => setBrand(e.target.value)}>
+    <Modal
+      title={product ? `Editar ${product.name}` : `Novo ${KIND_LABEL[kind].toLowerCase()}`}
+      onClose={onDone}
+      footer={
+        <>
+          <Button type="button" variant="outline" onClick={onDone}>
+            Cancelar
+          </Button>
+          <Button type="submit" form={formId} loading={save.isPending}>
+            {product ? 'Salvar' : 'Cadastrar'}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <Field label="Nome">
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              maxLength={120}
+              placeholder={kind === 'kit' ? 'ex.: Cesta Dia das Mães' : kind === 'supply' ? 'ex.: Caixa presente M' : 'ex.: Kaiak Pulso 100ml'}
+            />
+          </Field>
+        </div>
+        {kind === 'product' && (
+          <Field label="Código da marca" hint="Ajuda a conferir o pedido que chega.">
+            <Input value={sku} onChange={(e) => setSku(e.target.value)} inputMode="numeric" maxLength={40} placeholder="ex.: 171117" />
+          </Field>
+        )}
+        {kind === 'product' && (
+          <Field label="Marca">
+            <Select className="w-full" value={brand} onChange={(e) => setBrand(e.target.value)}>
+              <option value="">—</option>
+              {BRANDS.map((b) => (
+                <option key={b}>{b}</option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        <Field label="Categoria">
+          <Select className="w-full" value={category} onChange={(e) => setCategory(e.target.value)}>
             <option value="">—</option>
-            {BRANDS.map((b) => (
-              <option key={b}>{b}</option>
+            {CATEGORIES.map((c) => (
+              <option key={c}>{c}</option>
             ))}
           </Select>
         </Field>
-      )}
-      <Field label="Categoria">
-        <Select className="w-full" value={category} onChange={(e) => setCategory(e.target.value)}>
-          <option value="">—</option>
-          {CATEGORIES.map((c) => (
-            <option key={c}>{c}</option>
-          ))}
-        </Select>
-      </Field>
-      {kind !== 'kit' && (
-        <Field label="Custo unitário" hint={kind === 'product' ? 'Quanto você paga à marca.' : undefined}>
-          <Input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0,00" />
-        </Field>
-      )}
-      {kind !== 'supply' && (
-        <Field label="Preço de venda" hint={m !== null ? `Margem ${m.toLocaleString('pt-BR')}%` : undefined}>
-          <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0,00" />
-        </Field>
-      )}
-      {kind !== 'kit' && !product && (
-        <Field label="Estoque atual" hint="Vazio = não controlar estoque.">
-          <Input type="number" value={stock} onChange={(e) => setStock(e.target.value)} />
-        </Field>
-      )}
-      {kind !== 'kit' && (
-        <Field label="Avisar quando chegar a">
-          <Input type="number" min={0} value={min} onChange={(e) => setMin(e.target.value)} placeholder="estoque mínimo" />
-        </Field>
-      )}
-      {save.isError && <p className="text-sm text-danger sm:col-span-2 lg:col-span-4">{errorMessage(save.error)}</p>}
-      <div className="flex gap-2 sm:col-span-2 lg:col-span-4">
-        <Button type="submit" loading={save.isPending}>
-          {product ? 'Salvar' : 'Cadastrar'}
-        </Button>
-        <Button variant="outline" onClick={onDone}>
-          Cancelar
-        </Button>
-      </div>
-    </form>
+        {kind !== 'kit' && (
+          <Field label="Custo unitário" hint={kind === 'product' ? 'Quanto você paga à marca.' : undefined}>
+            <Input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0,00" />
+          </Field>
+        )}
+        {kind !== 'supply' && (
+          <Field label="Preço de venda" hint={m !== null ? `Margem ${m.toLocaleString('pt-BR')}%` : undefined}>
+            <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0,00" />
+          </Field>
+        )}
+        {kind !== 'kit' && !product && (
+          <Field label="Estoque atual" hint="Vazio = não controlar estoque.">
+            <Input type="number" value={stock} onChange={(e) => setStock(e.target.value)} />
+          </Field>
+        )}
+        {kind !== 'kit' && (
+          <Field label="Avisar quando chegar a">
+            <Input type="number" min={0} value={min} onChange={(e) => setMin(e.target.value)} placeholder="estoque mínimo" />
+          </Field>
+        )}
+        {save.isError && <p className="text-sm text-danger sm:col-span-2">{errorMessage(save.error)}</p>}
+      </form>
+    </Modal>
   );
 }
 
@@ -128,31 +158,64 @@ function StockForm({ product, onDone }: { product: Product; onDone: () => void }
   const [cost, setCost] = useState('');
   const [reason, setReason] = useState<'purchase' | 'adjust'>('purchase');
   const move = useMutation({
-    mutationFn: () => api.moveStock(product.id, { delta: Number.parseInt(qty, 10), reason, unitCostCents: reason === 'purchase' ? money(cost) : null }),
+    mutationFn: () =>
+      api.moveStock(product.id, {
+        delta: Number.parseInt(qty, 10),
+        reason,
+        unitCostCents: reason === 'purchase' ? money(cost) : null,
+      }),
     onSuccess: () => (qc.invalidateQueries({ queryKey: [...key, 'products'] }), onDone()),
   });
+  const formId = useId();
   return (
-    <form
-      className="flex flex-wrap items-end gap-2 py-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (Number.parseInt(qty, 10)) move.mutate();
-      }}
+    <Modal
+      title={`Estoque: ${product.name}`}
+      onClose={onDone}
+      footer={
+        <>
+          <Button type="button" variant="outline" onClick={onDone}>
+            Cancelar
+          </Button>
+          <Button type="submit" form={formId} loading={move.isPending}>
+            Lançar
+          </Button>
+        </>
+      }
     >
-      <Select value={reason} onChange={(e) => setReason(e.target.value as typeof reason)} aria-label="Tipo">
-        <option value="purchase">Entrada (compra)</option>
-        <option value="adjust">Ajuste (+/−)</option>
-      </Select>
-      <Input className="w-24" type="number" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="qtd" aria-label="Quantidade" autoFocus />
-      {reason === 'purchase' && <Input className="w-28" inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="custo un." aria-label="Custo unitário" />}
-      <Button type="submit" size="sm" loading={move.isPending}>
-        Lançar
-      </Button>
-      <Button size="sm" variant="ghost" onClick={onDone}>
-        Cancelar
-      </Button>
-      {move.isError && <span className="basis-full text-xs text-danger">{errorMessage(move.error)}</span>}
-    </form>
+      <form
+        id={formId}
+        className="grid gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (Number.parseInt(qty, 10)) move.mutate();
+        }}
+      >
+        <p className="text-sm text-muted">
+          Hoje: {product.stockQty ?? 'não controla'} un.
+          {product.costCents !== null && ` · custo médio ${formatBRL(product.costCents)}`}
+        </p>
+        <Segmented<'purchase' | 'adjust'>
+          label="Tipo"
+          value={reason}
+          onChange={setReason}
+          options={[
+            { value: 'purchase', label: 'Entrada (compra)' },
+            { value: 'adjust', label: 'Ajuste (+/−)' },
+          ]}
+        />
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Quantidade" hint={reason === 'adjust' ? 'Use − para tirar (ex.: -1).' : undefined}>
+            <Input type="number" value={qty} onChange={(e) => setQty(e.target.value)} />
+          </Field>
+          {reason === 'purchase' && (
+            <Field label="Custo unitário">
+              <Input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0,00" />
+            </Field>
+          )}
+        </div>
+        {move.isError && <p className="text-sm text-danger">{errorMessage(move.error)}</p>}
+      </form>
+    </Modal>
   );
 }
 
@@ -183,8 +246,8 @@ function KitCard({ kit, catalog }: { kit: Product; catalog: Product[] }) {
         <div className="flex items-center gap-2">
           {kit.buildable != null && <Pill tone={kit.buildable > 0 ? 'accent' : 'danger'}>dá p/ montar {kit.buildable}</Pill>}
           {canWrite && (
-            <Button size="sm" variant="ghost" onClick={() => setEditing((v) => !v)}>
-              {editing ? 'Fechar' : 'Editar'}
+            <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+              Editar
             </Button>
           )}
         </div>
@@ -192,11 +255,7 @@ function KitCard({ kit, catalog }: { kit: Product; catalog: Product[] }) {
       {kit.costCents !== null && (kit.priceCents === null || (m !== null && m < 30)) && (
         <p className="mt-2 text-xs text-warn">! Sugestão: para 40% de margem, venda por {formatBRL(suggestedPrice(kit.costCents, 40))}.</p>
       )}
-      {editing && (
-        <div className="mt-3">
-          <ProductForm kind="kit" product={kit} onDone={() => setEditing(false)} />
-        </div>
-      )}
+      {editing && <ProductForm kind="kit" product={kit} onDone={() => setEditing(false)} />}
       <ul className="mt-3 grid gap-1.5 text-sm">
         {comps.map((c) => (
           <li key={c.componentId} className="flex items-center justify-between gap-2 border-b border-line/50 py-1">
@@ -207,7 +266,20 @@ function KitCard({ kit, catalog }: { kit: Product; catalog: Product[] }) {
             <span className="flex items-center gap-2 tabular-nums">
               {c.costCents !== null ? formatBRL(c.costCents * c.qty) : <span className="text-xs text-warn">sem custo</span>}
               {canWrite && (
-                <button className="text-muted hover:text-danger" aria-label={`Tirar ${c.name}`} onClick={() => save.mutate(comps.filter((x) => x.componentId !== c.componentId).map((x) => ({ componentId: x.componentId, qty: x.qty })))}>
+                <button
+                  className="text-muted hover:text-danger"
+                  aria-label={`Tirar ${c.name}`}
+                  onClick={() =>
+                    save.mutate(
+                      comps
+                        .filter((x) => x.componentId !== c.componentId)
+                        .map((x) => ({
+                          componentId: x.componentId,
+                          qty: x.qty,
+                        })),
+                    )
+                  }
+                >
                   ×
                 </button>
               )}
@@ -248,24 +320,31 @@ function KitCard({ kit, catalog }: { kit: Product; catalog: Product[] }) {
 
 export function Products() {
   const { api, key, canWrite, business } = useBiz();
-  const products = useQuery({ queryKey: [...key, 'products'], queryFn: api.products });
+  const products = useQuery({
+    queryKey: [...key, 'products'],
+    queryFn: api.products,
+  });
   const [tab, setTab] = useState<ProductKind>('product');
   // ➕ Novo produto (menu do celular) abre direto no cadastro: /loja/produtos?novo=1
-  const [params] = useSearchParams();
-  const wantsNew = params.get('novo') === '1' && canWrite;
-  const [creating, setCreating] = useState(wantsNew);
-  useEffect(() => {
-    if (wantsNew) setCreating(true);
-  }, [wantsNew, params]);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [stocking, setStocking] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const creating = params.get('novo') === '1' && canWrite;
+  const setCreating = (on: boolean) =>
+    setParams((p) => (on ? p.set('novo', '1') : p.delete('novo'), p), {
+      replace: true,
+    });
+  const [editing, setEditing] = useState<Product | null>(null);
+  const [stocking, setStocking] = useState<Product | null>(null);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
   const all = products.data ?? [];
   const ofTab = all.filter((p) => p.kind === tab);
   const categories = [...new Set(ofTab.map((p) => p.category).filter((c): c is string => Boolean(c)))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
   const filtered = ofTab.filter((p) => (!category || p.category === category) && matchesSearch(search, p.name, p.brand, p.category, p.sku));
-  const { sorted: list, sort, setSort } = useSort<Product, ProductSort>(
+  const {
+    sorted: list,
+    sort,
+    setSort,
+  } = useSort<Product, ProductSort>(
     filtered,
     {
       name: (p) => p.name,
@@ -288,14 +367,7 @@ export function Products() {
         eyebrow={business.name}
         title="Produtos e kits"
         description="Produtos de revenda, kits e cestas montados por você, e insumos (caixas, laços, papel)."
-        actions={
-          canWrite &&
-          !creating && (
-            <Button onClick={() => setCreating(true)}>
-              + {KIND_LABEL[tab]}
-            </Button>
-          )
-        }
+        actions={canWrite && <Button onClick={() => setCreating(true)}>+ {KIND_LABEL[tab]}</Button>}
       />
       {products.isError && <Notice tone="error">{errorMessage(products.error)}</Notice>}
       {noCost > 0 && tab === 'product' && <Notice tone="warn">{noCost} produto(s) sem custo: o lucro e o custo dos kits ficam incompletos até você preencher.</Notice>}
@@ -303,11 +375,20 @@ export function Products() {
         <Segmented<ProductKind>
           label="Tipo"
           value={tab}
-          onChange={(v) => (setTab(v), setCreating(false), setCategory(''))}
+          onChange={(v) => (setTab(v), setCategory(''))}
           options={[
-            { value: 'product', label: `Produtos (${all.filter((p) => p.kind === 'product').length})` },
-            { value: 'kit', label: `Kits e cestas (${all.filter((p) => p.kind === 'kit').length})` },
-            { value: 'supply', label: `Insumos (${all.filter((p) => p.kind === 'supply').length})` },
+            {
+              value: 'product',
+              label: `Produtos (${all.filter((p) => p.kind === 'product').length})`,
+            },
+            {
+              value: 'kit',
+              label: `Kits e cestas (${all.filter((p) => p.kind === 'kit').length})`,
+            },
+            {
+              value: 'supply',
+              label: `Insumos (${all.filter((p) => p.kind === 'supply').length})`,
+            },
           ]}
         />
         <Input type="search" className="w-full sm:w-64" placeholder="Buscar nome, marca…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar" />
@@ -320,11 +401,9 @@ export function Products() {
           </Select>
         )}
       </div>
-      {creating && (
-        <div className="mb-5">
-          <ProductForm kind={tab} onDone={() => setCreating(false)} />
-        </div>
-      )}
+      {creating && <ProductForm kind={tab} onDone={() => setCreating(false)} />}
+      {editing && <ProductForm kind={editing.kind} product={editing} onDone={() => setEditing(null)} />}
+      {stocking && <StockForm product={stocking} onDone={() => setStocking(null)} />}
       {products.isLoading ? (
         <Loading />
       ) : tab === 'kit' ? (
@@ -340,94 +419,132 @@ export function Products() {
           </Card>
         )
       ) : (
-        <Card>
-          {list.length ? (
-            <div className="-mx-2 overflow-x-auto px-2">
-              <table className={tableClass}>
-                <thead>
-                  <tr>
-                    <SortTh k="name" {...th}>
-                      Nome
-                    </SortTh>
-                    {tab === 'product' && (
-                      <SortTh k="brand" {...th}>
-                        Marca
+        <>
+          {/* Celular: cartões; tocar abre a edição. */}
+          <ul className="grid gap-2 lg:hidden">
+            {list.map((p) => {
+              const low = p.stockQty !== null && p.minStock !== null && p.stockQty <= p.minStock;
+              return (
+                <li key={p.id} className={cx('flex items-center gap-3 rounded-2xl border border-line bg-card p-3.5', !p.active && 'opacity-50')}>
+                  <BrandDot brand={p.brand} />
+                  <button type="button" disabled={!canWrite} onClick={() => setEditing(p)} className="min-w-0 flex-1 text-left">
+                    <span className="block truncate text-[15px] font-semibold text-ink">{p.name}</span>
+                    <span className="text-xs text-muted">{[p.brand, p.sku, p.costCents !== null ? `custo ${formatBRL(p.costCents)}` : 'sem custo'].filter(Boolean).join(' · ')}</span>
+                  </button>
+                  <span className="text-right">
+                    <span className="block font-semibold text-ink tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</span>
+                    <span className={cx('text-xs', low ? 'font-semibold text-danger' : 'text-muted')}>{p.stockQty !== null ? `${p.stockQty} em estoque` : 'sem controle'}</span>
+                  </span>
+                  {canWrite && (
+                    <RowMenu
+                      label={`Ações de ${p.name}`}
+                      actions={[
+                        {
+                          label: 'Lançar estoque',
+                          onSelect: () => setStocking(p),
+                        },
+                        { label: 'Editar', onSelect: () => setEditing(p) },
+                      ]}
+                    />
+                  )}
+                </li>
+              );
+            })}
+            {!list.length && (
+              <Card>
+                <Empty>{ofTab.length ? 'Nenhum item com esse filtro.' : 'Nada cadastrado aqui ainda.'}</Empty>
+              </Card>
+            )}
+          </ul>
+          <Card className="hidden lg:block">
+            {list.length ? (
+              <div className="-mx-2 overflow-x-auto px-2">
+                <table className={tableClass}>
+                  <thead>
+                    <tr>
+                      <SortTh k="name" {...th}>
+                        Nome
                       </SortTh>
-                    )}
-                    <SortTh k="category" {...th}>
-                      Categoria
-                    </SortTh>
-                    <SortTh k="cost" {...th} first="desc" align="right">
-                      Custo
-                    </SortTh>
-                    {tab === 'product' && (
-                      <SortTh k="price" {...th} first="desc" align="right">
-                        Preço
+                      {tab === 'product' && (
+                        <SortTh k="brand" {...th}>
+                          Marca
+                        </SortTh>
+                      )}
+                      <SortTh k="category" {...th}>
+                        Categoria
                       </SortTh>
-                    )}
-                    {tab === 'product' && (
-                      <SortTh k="margin" {...th} first="desc" align="right">
-                        Margem
+                      <SortTh k="cost" {...th} first="desc" align="right">
+                        Custo
                       </SortTh>
-                    )}
-                    <SortTh k="stock" {...th} align="right">
-                      Estoque
-                    </SortTh>
-                    {tab === 'product' && (
-                      <SortTh k="sold" {...th} first="desc" align="right">
-                        Vendidos 30d
+                      {tab === 'product' && (
+                        <SortTh k="price" {...th} first="desc" align="right">
+                          Preço
+                        </SortTh>
+                      )}
+                      {tab === 'product' && (
+                        <SortTh k="margin" {...th} first="desc" align="right">
+                          Margem
+                        </SortTh>
+                      )}
+                      <SortTh k="stock" {...th} align="right">
+                        Estoque
                       </SortTh>
-                    )}
-                    <th className={thClass} />
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.map((p) => {
-                    const m = marginPct(p.costCents, p.priceCents);
-                    const low = p.stockQty !== null && p.minStock !== null && p.stockQty <= p.minStock;
-                    return (
-                      <Fragment key={p.id}>
-                        <tr className={cx(!p.active && 'opacity-50')}>
-                          <td className={cx(tdClass, 'max-w-[280px] truncate text-ink')} title={p.notes ?? p.name}>
-                            {p.name}
-                          </td>
-                          {tab === 'product' && <td className={cx(tdClass, 'text-ink-2')}>{p.brand ?? '—'}</td>}
-                          <td className={cx(tdClass, 'text-ink-2')}>{p.category ?? '—'}</td>
-                          <td className={cx(tdClass, 'text-right tabular-nums')}>{p.costCents !== null ? formatBRL(p.costCents) : <span className="text-warn">—</span>}</td>
-                          {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums')}>{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</td>}
-                          {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums', m !== null && m < 20 ? 'text-warn' : 'text-ink-2')}>{m !== null ? `${m.toLocaleString('pt-BR')}%` : '—'}</td>}
-                          <td className={cx(tdClass, 'text-right tabular-nums', low ? 'text-danger' : 'text-ink-2')}>{p.stockQty ?? <span className="text-muted">não controla</span>}</td>
-                          {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums text-ink-2')}>{p.soldLast30 ?? 0}</td>}
-                          <td className={cx(tdClass, 'text-right')}>
-                            {canWrite && (
-                              <span className="flex justify-end gap-1">
-                                <Button size="sm" variant="ghost" onClick={() => (setStocking(stocking === p.id ? null : p.id), setEditing(null))}>
-                                  Estoque
-                                </Button>
-                                <Button size="sm" variant="ghost" onClick={() => (setEditing(editing === p.id ? null : p.id), setStocking(null))}>
-                                  Editar
-                                </Button>
-                              </span>
+                      {tab === 'product' && (
+                        <SortTh k="sold" {...th} first="desc" align="right">
+                          Vendidos 30d
+                        </SortTh>
+                      )}
+                      <th className={thClass} />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.map((p) => {
+                      const m = marginPct(p.costCents, p.priceCents);
+                      const low = p.stockQty !== null && p.minStock !== null && p.stockQty <= p.minStock;
+                      return (
+                        <Fragment key={p.id}>
+                          <tr className={cx(!p.active && 'opacity-50')}>
+                            <td className={cx(tdClass, 'max-w-70 truncate text-ink')} title={p.notes ?? p.name}>
+                              {p.name}
+                            </td>
+                            {tab === 'product' && <td className={cx(tdClass, 'text-ink-2')}>{p.brand ?? '—'}</td>}
+                            <td className={cx(tdClass, 'text-ink-2')}>{p.category ?? '—'}</td>
+                            <td className={cx(tdClass, 'text-right tabular-nums')}>{p.costCents !== null ? formatBRL(p.costCents) : <span className="text-warn">—</span>}</td>
+                            {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums')}>{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</td>}
+                            {tab === 'product' && (
+                              <td className={cx(tdClass, 'text-right tabular-nums', m !== null && m < 20 ? 'text-warn' : 'text-ink-2')}>{m !== null ? `${m.toLocaleString('pt-BR')}%` : '—'}</td>
                             )}
-                          </td>
-                        </tr>
-                        {(editing === p.id || stocking === p.id) && (
-                          <tr>
-                            <td colSpan={9} className="px-3 pb-3">
-                              {editing === p.id ? <ProductForm kind={p.kind} product={p} onDone={() => setEditing(null)} /> : <StockForm product={p} onDone={() => setStocking(null)} />}
+                            <td className={cx(tdClass, 'text-right tabular-nums', low ? 'text-danger' : 'text-ink-2')}>{p.stockQty ?? <span className="text-muted">não controla</span>}</td>
+                            {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums text-ink-2')}>{p.soldLast30 ?? 0}</td>}
+                            <td className={cx(tdClass, 'text-right')}>
+                              {canWrite && (
+                                <RowMenu
+                                  label={`Ações de ${p.name}`}
+                                  actions={[
+                                    {
+                                      label: 'Lançar estoque',
+                                      onSelect: () => setStocking(p),
+                                    },
+                                    {
+                                      label: 'Editar',
+                                      onSelect: () => setEditing(p),
+                                    },
+                                  ]}
+                                />
+                              )}
                             </td>
                           </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <Empty>{ofTab.length ? 'Nenhum item com esse filtro.' : 'Nada cadastrado aqui ainda.'}</Empty>
-          )}
-        </Card>
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty>{ofTab.length ? 'Nenhum item com esse filtro.' : 'Nada cadastrado aqui ainda.'}</Empty>
+            )}
+          </Card>
+        </>
       )}
     </>
   );

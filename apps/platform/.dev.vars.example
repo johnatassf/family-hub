@@ -24,3 +24,7 @@ GOOGLE_CLIENT_SECRET=
 # Opcional: Turnstile. Chaves de teste da Cloudflare (sempre passam):
 # TURNSTILE_SITE_KEY=1x00000000000000000000AA
 # TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+
+# Opcional: leitura por IA da nota do pedido que chegou (Loja). Sem ela, a conferencia e feita a mao.
+# console.anthropic.com > API Keys (comeca com sk-ant-).
+# ANTHROPIC_API_KEY=

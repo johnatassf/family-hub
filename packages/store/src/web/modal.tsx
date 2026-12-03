@@ -1,0 +1,79 @@
+// Janela de cadastro/ação (modal). Celular: folha que sobe de baixo, em tela quase cheia. Computador: janela no centro.
+import { type ReactNode, useEffect, useId, useRef } from 'react';
+import { cx } from '@familia/ui';
+
+export function Modal({
+  title,
+  onClose,
+  children,
+  footer,
+  wide = false,
+}: {
+  title: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+  /** Botões fixos no rodapé (salvar, cancelar). */
+  footer?: ReactNode;
+  wide?: boolean;
+}) {
+  const titleId = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    // Foca o primeiro campo; sem campo, a própria janela.
+    const first = box.current?.querySelector<HTMLElement>('input:not([type=hidden]), select, textarea');
+    (first ?? box.current)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close.current();
+      if (e.key !== 'Tab' || !box.current) return;
+      const focusable = [...box.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex="0"]')];
+      if (!focusable.length) return;
+      const firstEl = focusable[0]!;
+      const lastEl = focusable.at(-1)!;
+      if (e.shiftKey && document.activeElement === firstEl) {
+        e.preventDefault();
+        lastEl.focus();
+      } else if (!e.shiftKey && document.activeElement === lastEl) {
+        e.preventDefault();
+        firstEl.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = previousOverflow;
+      previousFocus?.focus?.();
+    };
+  }, []);
+  return (
+    <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-6">
+      <button type="button" aria-label="Fechar" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-black/45" />
+      <div
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className={cx(
+          'relative flex max-h-[94vh] w-full flex-col rounded-t-3xl bg-card text-ink shadow-2xl outline-none sm:rounded-3xl',
+          wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
+        )}
+      >
+        <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+          <h2 id={titleId} className="text-lg font-bold">
+            {title}
+          </h2>
+          <button type="button" onClick={onClose} aria-label="Fechar" className="-mr-2 rounded-lg px-2.5 py-1.5 text-lg leading-none text-muted hover:bg-card-2 hover:text-ink">
+            ✕
+          </button>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        {footer && <footer className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{footer}</footer>}
+      </div>
+    </div>
+  );
+}

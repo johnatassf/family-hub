@@ -6,7 +6,7 @@ import { StoreFrame } from './frame';
 
 /**
  * Loja (revenda multimarcas). Páginas sob demanda; o portão carrega a loja ativa.
- * Celular: menu inferior (Início · Clientes · ➕ · Vendas · Mais). Computador: este menu lateral.
+ * Celular: menu inferior (Início · Clientes · ➕ · Pedidos · Mais). Computador: este menu lateral.
  * Nenhuma rota antiga some: /loja/acesso leva para Configurações.
  */
 export const storeWebModule: WebModule = {
@@ -17,6 +17,7 @@ export const storeWebModule: WebModule = {
     { to: '', label: 'Início', icon: '⌂' },
     { to: 'clientes', label: 'Clientes', icon: '☺' },
     { to: 'vender', label: 'Nova venda', icon: '＋' },
+    { to: 'pedidos', label: 'Pedidos', icon: '☰' },
     { to: 'vendas', label: 'Vendas', icon: '≡' },
     { to: 'receber', label: 'A receber (fiado)', icon: '⇣' },
     { to: 'produtos', label: 'Produtos e kits', icon: '⬚' },
@@ -37,6 +38,7 @@ export const storeWebModule: WebModule = {
           children: [
             { index: true, lazy: async () => ({ Component: (await import('./pages/Dashboard')).Dashboard }) },
             { path: 'vender', lazy: async () => ({ Component: (await import('./pages/Pos')).Pos }) },
+            { path: 'pedidos', lazy: async () => ({ Component: (await import('./pages/Orders')).Orders }) },
             { path: 'vendas', lazy: async () => ({ Component: (await import('./pages/Sales')).Sales }) },
             { path: 'receber', lazy: async () => ({ Component: (await import('./pages/Receivables')).Receivables }) },
             { path: 'clientes', lazy: async () => ({ Component: (await import('./pages/Customers')).Customers }) },

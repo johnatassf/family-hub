@@ -8,7 +8,8 @@ export interface BizCtx {
   role: BizRole;
 }
 
-export type StoreEnv = { Bindings: CoreEnv; Variables: CoreVariables & { biz: BizCtx } };
+/** ANTHROPIC_API_KEY: chave da IA que lê as notas dos pedidos (opcional). */
+export type StoreEnv = { Bindings: CoreEnv & { ANTHROPIC_API_KEY?: string }; Variables: CoreVariables & { biz: BizCtx } };
 
 /**
  * A empresa só existe para os membros dela (nem a família vê por padrão).
