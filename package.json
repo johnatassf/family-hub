@@ -11,7 +11,8 @@
     "build": "npm run build -w @familia/platform",
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "db:migrate:local": "npm run db:migrate:local -w @familia/platform"
+    "db:migrate:local": "npm run db:migrate:local -w @familia/platform",
+    "whatsapp": "npm run start -w @familia/whatsapp-bridge"
   },
   "engines": {
     "node": ">=20"

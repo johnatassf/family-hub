@@ -4,6 +4,7 @@ import { useBiz } from '../context';
 import { THEME_LABEL, type ThemeMode, setThemeMode, useThemeMode } from '../theme';
 import { Access } from './Access';
 import { BrandsCard, CyclesCard, RulesCard } from './StoreSetup';
+import { WhatsAppCard } from './WhatsAppSetup';
 
 /** Leitura da nota por IA: se está ligada e quanto custou no mês. */
 function AiCard() {
@@ -26,7 +27,7 @@ function AiCard() {
   );
 }
 
-/** Configurações da loja: marcas, ciclos, regras de clientes, aparência (neste aparelho), IA e quem tem acesso. */
+/** Configurações da loja: marcas, ciclos, regras de clientes, aparência (neste aparelho), WhatsApp, IA e quem tem acesso. */
 export function Config() {
   const { business } = useBiz();
   const mode = useThemeMode();
@@ -49,6 +50,7 @@ export function Config() {
             }))}
           />
         </Card>
+        <WhatsAppCard />
         <AiCard />
       </div>
       <Access embedded />

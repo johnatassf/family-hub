@@ -10,6 +10,7 @@ import * as catalogs from './catalogs';
 import * as insights from './insights';
 import * as orders from './orders';
 import * as svc from './service';
+import * as wa from './whatsapp';
 
 const id = z.string().min(1).max(100);
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use AAAA-MM-DD');
@@ -198,7 +199,97 @@ export function storeRoutes() {
   registerOrderRoutes(b);
   registerCatalogRoutes(b);
   registerInsightRoutes(b);
+  registerWhatsAppRoutes(b);
   r.route('/b/:bid', b);
+  return r;
+}
+
+// ---------- WhatsApp (#25) ----------
+
+const WA_KINDS = ['text', 'image', 'video', 'audio', 'document', 'sticker', 'other'] as const;
+const WA_STATUS = ['offline', 'qr', 'connecting', 'online', 'logged_out'] as const;
+
+function registerWhatsAppRoutes(b: Hono<StoreEnv>) {
+  b.get('/whatsapp', async (c) => c.json(await wa.getLink(c.env.DB, c.var.biz)));
+  b.post('/whatsapp/key', async (c) => c.json(await wa.createKey(c.env.DB, c.var.biz), 201));
+  b.delete('/whatsapp', async (c) => {
+    await wa.removeLink(c.env.DB, c.var.biz);
+    return c.json({ ok: true });
+  });
+  b.get('/customers/:cid/messages', async (c) => c.json(await wa.customerMessages(c.env.DB, c.var.biz, c.req.param('cid'))));
+  b.post('/customers/:cid/messages', async (c) => {
+    const { body } = await parseJson(c.req.raw, z.object({ body: text(4000).min(1) }).strict());
+    return c.json(await wa.sendToCustomer(c.env.DB, c.var.biz, c.req.param('cid'), body), 201);
+  });
+  b.post('/messages/:id/retry', async (c) => {
+    await wa.retryMessage(c.env.DB, c.var.biz, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  b.delete('/messages/:id', async (c) => {
+    await wa.cancelQueued(c.env.DB, c.var.biz, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  b.post('/customers/:cid/chat-order', async (c) => {
+    const { messageIds } = await parseJson(c.req.raw, z.object({ messageIds: z.array(id).min(1).max(80) }).strict());
+    return c.json(await wa.chatOrder(c.env, c.env.DB, c.var.biz, c.req.param('cid'), messageIds));
+  });
+}
+
+/**
+ * Rotas do conector do WhatsApp (o programa no computador da dona). Não usam login: a chave do conector
+ * (Authorization: Bearer) diz de qual loja é. Montadas em /api/connect/store/whatsapp.
+ */
+export function storeConnectRoutes() {
+  const r = new Hono<{ Bindings: StoreEnv['Bindings']; Variables: { bid: string } }>();
+  r.use('/whatsapp/*', async (c, next) => {
+    c.set('bid', await wa.bridgeAuth(c.env.DB, c.req.header('authorization')));
+    await next();
+  });
+  r.post('/whatsapp/hello', async (c) => {
+    const body = await parseJson(c.req.raw, z.object({ status: z.enum(WA_STATUS), phone: text(20).nullable().optional() }).strict());
+    return c.json(await wa.bridgeHello(c.env.DB, c.var.bid, body));
+  });
+  r.get('/whatsapp/outbox', async (c) => c.json(await wa.bridgeOutbox(c.env.DB, c.var.bid)));
+  r.post('/whatsapp/outbox/:id', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z.object({ ok: z.boolean(), waId: text(128).nullable().optional(), error: text(300).nullable().optional(), sentAt: z.string().datetime().nullable().optional() }).strict(),
+    );
+    await wa.bridgeReport(c.env.DB, c.var.bid, c.req.param('id'), body);
+    return c.json({ ok: true });
+  });
+  r.post('/whatsapp/messages', async (c) => {
+    const { messages } = await parseJson(
+      c.req.raw,
+      z
+        .object({
+          messages: z
+            .array(
+              z
+                .object({
+                  waId: text(128).min(1),
+                  phone: text(20).min(8),
+                  fromMe: z.boolean(),
+                  kind: z.enum(WA_KINDS),
+                  body: z.string().max(4000).nullable(),
+                  sentAt: z.string().datetime(),
+                })
+                .strict(),
+            )
+            .max(200),
+        })
+        .strict(),
+    );
+    return c.json(await wa.ingestMessages(c.env.DB, c.var.bid, messages));
+  });
+  r.post('/whatsapp/receipts', async (c) => {
+    const { updates } = await parseJson(
+      c.req.raw,
+      z.object({ updates: z.array(z.object({ waId: text(128).min(1), status: z.enum(['delivered', 'read']) }).strict()).max(500) }).strict(),
+    );
+    await wa.bridgeReceipts(c.env.DB, c.var.bid, updates);
+    return c.json({ ok: true });
+  });
   return r;
 }
 

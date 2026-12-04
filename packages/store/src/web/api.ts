@@ -23,6 +23,9 @@ import type {
   StoreOverview,
   StoreReports,
   StoreSettings,
+  ChatOrderSuggestion,
+  WaLink,
+  WaMessage,
 } from '../shared';
 
 const enc = encodeURIComponent;
@@ -124,6 +127,16 @@ export function storeApi(bid: string) {
     readReceipt: (f: { mediaType: string; data: string }) => apiFetch<ReceiptReading>(`${b}/ai/read`, { method: 'POST', body: f }),
     importProducts: (x: { brand?: string | null; addStock: boolean; items: ImportProductItem[] }) =>
       apiFetch<{ created: number; updated: number; units: number }>(`${b}/products/import`, { method: 'POST', body: x }),
+    // WhatsApp (#25)
+    whatsapp: () => apiFetch<WaLink>(`${b}/whatsapp`),
+    whatsappKey: () => apiFetch<{ key: string }>(`${b}/whatsapp/key`, { method: 'POST' }),
+    removeWhatsapp: () => apiFetch(`${b}/whatsapp`, { method: 'DELETE' }),
+    messages: (customerId: string) => apiFetch<WaMessage[]>(`${b}/customers/${enc(customerId)}/messages`),
+    sendMessage: (customerId: string, body: string) => apiFetch<WaMessage>(`${b}/customers/${enc(customerId)}/messages`, { method: 'POST', body: { body } }),
+    retryMessage: (id: string) => apiFetch(`${b}/messages/${enc(id)}/retry`, { method: 'POST' }),
+    cancelMessage: (id: string) => apiFetch(`${b}/messages/${enc(id)}`, { method: 'DELETE' }),
+    chatOrder: (customerId: string, messageIds: string[]) =>
+      apiFetch<{ items: ChatOrderSuggestion[] }>(`${b}/customers/${enc(customerId)}/chat-order`, { method: 'POST', body: { messageIds } }),
     aiUsage: () => apiFetch<{ enabled: boolean; model: string; readings: number; catalogParts: number; usd: number }>(`${b}/ai/usage`),
     // Marcas, ciclos e configurações
     brands: () => apiFetch<Brand[]>(`${b}/brands`),

@@ -778,3 +778,103 @@ export function normalizeCatalogItem(i: CatalogReadingItem): CatalogReadingItem 
   const isPromo = i.isPromo || regularPriceCents !== null || discountPct !== null || promoText !== null;
   return { ...i, regularPriceCents, discountPct, promoText, isPromo };
 }
+
+// ---------- WhatsApp (#25) ----------
+// O conector roda no computador da dona (Baileys, WhatsApp como "aparelho conectado") e fala com a plataforma por uma
+// chave própria. Só as conversas com clientes cadastradas sobem; o resto nunca sai do computador.
+// Mais tarde a API oficial entra como outro provider, com as mesmas tabelas e telas.
+
+export type WaLinkStatus = 'offline' | 'qr' | 'connecting' | 'online' | 'logged_out';
+export type WaMessageStatus = 'queued' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed' | 'received';
+export type WaMessageKind = 'text' | 'image' | 'video' | 'audio' | 'document' | 'sticker' | 'other';
+
+export interface WaLink {
+  configured: boolean;
+  provider: 'bridge' | 'cloud';
+  status: WaLinkStatus;
+  /** O conector deu sinal nos últimos 2 minutos. */
+  online: boolean;
+  phone: string | null;
+  lastSeenAt: string | null;
+  historyDays: number;
+}
+
+export interface WaMessage {
+  id: string;
+  customerId: string | null;
+  direction: 'in' | 'out';
+  kind: WaMessageKind;
+  body: string | null;
+  status: WaMessageStatus;
+  error: string | null;
+  sentAt: string;
+}
+
+/** O que o conector conta à plataforma ao ligar e de tempos em tempos. */
+export interface BridgeHello {
+  status: WaLinkStatus;
+  phone?: string | null;
+}
+/** O que a plataforma responde: quanto histórico trazer e de quais números (chaves de telefone das clientes). */
+export interface BridgeConfig {
+  historyDays: number;
+  phones: string[];
+}
+export interface BridgeOutgoing {
+  id: string;
+  phone: string;
+  body: string;
+}
+export interface BridgeInbound {
+  waId: string;
+  phone: string;
+  fromMe: boolean;
+  kind: WaMessageKind;
+  body: string | null;
+  sentAt: string;
+}
+export interface BridgeReceipt {
+  waId: string;
+  status: 'delivered' | 'read';
+}
+
+/** Número para o WhatsApp: só dígitos, com o 55 do Brasil quando faltar. Null se não parece telefone. */
+export function waPhone(raw: string | null | undefined): string | null {
+  const d = (raw ?? '').replace(/\D/g, '').replace(/^0+/, '');
+  if (d.length === 10 || d.length === 11) return `55${d}`;
+  if (d.length >= 12 && d.length <= 15) return d;
+  return null;
+}
+
+/**
+ * Chave para comparar números: igual ao waPhone, mas sem o nono dígito dos celulares brasileiros
+ * (o WhatsApp guarda alguns números antigos sem ele: 55 11 9xxxx-xxxx e 55 11 xxxx-xxxx são a mesma pessoa).
+ */
+export function phoneKey(raw: string | null | undefined): string | null {
+  const p = waPhone(raw);
+  if (!p) return null;
+  return p.startsWith('55') && p.length === 13 && p[4] === '9' ? p.slice(0, 4) + p.slice(5) : p;
+}
+
+/** Um item lido na conversa e os candidatos do nosso banco (produtos e revista em vigor), do mais provável ao menos. */
+export interface ChatOrderSuggestion {
+  description: string;
+  code: string | null;
+  brand: string | null;
+  qty: number;
+  unitPriceCents: number | null;
+  candidates: ChatOrderCandidate[];
+}
+export interface ChatOrderCandidate {
+  kind: 'product' | 'offer';
+  /** Produto do cadastro (no caso da revista, o produto ligado ao item, se houver). */
+  productId: string | null;
+  offerId: string | null;
+  name: string;
+  brand: string | null;
+  code: string | null;
+  priceCents: number | null;
+  stockQty: number | null;
+  cycleName: string | null;
+  score: number;
+}

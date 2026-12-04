@@ -8,7 +8,7 @@ import { type CatalogReadingItem, type CycleHint, type ReceiptReading, normalize
 import { type BizCtx, canWrite } from './access';
 import { toBase64 } from './files';
 
-async function recordUsage(db: D1Database, biz: BizCtx, kind: 'receipt' | 'catalog', usage: { input_tokens: number; output_tokens: number }) {
+async function recordUsage(db: D1Database, biz: BizCtx, kind: 'receipt' | 'catalog' | 'chat_order', usage: { input_tokens: number; output_tokens: number }) {
   await db
     .prepare(`INSERT INTO biz_ai_usage (id, business_id, kind, input_tokens, output_tokens, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
     .bind(newId(), biz.businessId, kind, usage.input_tokens, usage.output_tokens, nowIso())
@@ -207,4 +207,69 @@ export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: Bi
       }),
     );
   return { items: list, cycle: hint && (hint.name || hint.endDate) ? hint : null };
+}
+
+// ---------- Pedido pela conversa do WhatsApp (#25) ----------
+// Só roda quando a dona clica em "Registrar pedido": vai só o trecho escolhido da conversa (nada de catálogo),
+// e a IA devolve os itens pedidos. O de-para com produtos e revista é feito depois, no nosso banco.
+
+const ChatOrderSchema = z.object({
+  items: z.array(
+    z.object({
+      description: z.string(),
+      code: z.string().nullable(),
+      brand: z.string().nullable(),
+      qty: z.number().int(),
+      unit_price: z.number().nullable(),
+    }),
+  ),
+});
+
+const CHAT_PROMPT = `Abaixo está um trecho de conversa de WhatsApp entre uma revendedora de cosméticos (Loja) e uma cliente.
+Liste os produtos que a cliente PEDIU e que ficaram combinados (se ela desistiu ou trocou um item, vale a última decisão):
+- description: o produto como foi escrito (linha + produto, cor ou fragrância, tamanho), sem saudações;
+- code: o código do produto, se aparecer (só os dígitos), ou null;
+- brand: a marca, se der para saber (Natura, O Boticário, Avon, Jequiti, Eudora…), ou null;
+- qty: a quantidade (inteiro, 1 se não disser);
+- unit_price: o preço unitário combinado em reais (número com ponto decimal), ou null.
+Não invente itens e não inclua o que foi só perguntado ou oferecido sem a cliente confirmar.`;
+
+export type ChatOrderItem = { description: string; code: string | null; brand: string | null; qty: number; unitPriceCents: number | null };
+
+/** Lê os itens pedidos num trecho de conversa. No modo de teste, lê o JSON escrito na própria conversa. */
+export async function readChatOrder(env: CatalogAiEnv, db: D1Database, biz: BizCtx, transcript: string): Promise<ChatOrderItem[]> {
+  canWrite(biz);
+  let out: z.infer<typeof ChatOrderSchema>;
+  if (fakeAi(env)) {
+    out = ChatOrderSchema.parse(JSON.parse(transcript.slice(transcript.indexOf('{'), transcript.lastIndexOf('}') + 1)));
+  } else {
+    if (!env.ANTHROPIC_API_KEY) fail(503, 'AI_NOT_CONFIGURED', 'A leitura por IA ainda não foi ligada. Monte o pedido à mão.');
+    const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+    let res;
+    try {
+      res = await client.messages.parse({
+        model: AI_MODEL,
+        max_tokens: 4000,
+        output_config: { effort: 'low', format: zodOutputFormat(ChatOrderSchema) },
+        messages: [{ role: 'user', content: `${CHAT_PROMPT}\n\n<conversa>\n${transcript}\n</conversa>` }],
+      });
+    } catch (e) {
+      console.error('[ia] pedido pela conversa falhou', e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
+      return fail(502, 'UPSTREAM', 'Não consegui ler a conversa agora. Tente de novo ou monte o pedido à mão.');
+    }
+    await recordUsage(db, biz, 'chat_order', res.usage);
+    if (res.stop_reason === 'refusal' || !res.parsed_output) fail(422, 'VALIDATION', 'Não consegui entender o pedido nessa conversa. Monte à mão.');
+    out = res.parsed_output!;
+  }
+  const cents = (v: number | null) => (v === null || !Number.isFinite(v) || v < 0 ? null : Math.round(v * 100));
+  return out.items
+    .filter((i) => i.description.trim() && i.qty > 0)
+    .slice(0, 60)
+    .map((i) => ({
+      description: i.description.trim().slice(0, 200),
+      code: i.code?.replace(/\D/g, '') || null,
+      brand: i.brand?.trim() || null,
+      qty: Math.min(i.qty, 1000),
+      unitPriceCents: cents(i.unit_price),
+    }));
 }

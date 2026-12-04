@@ -427,6 +427,7 @@ export async function mergeCustomers(db: D1Database, biz: BizCtx, fromId: string
   await db.batch([
     db.prepare(`UPDATE biz_sales SET customer_id = ?, updated_at = ? WHERE customer_id = ? AND business_id = ?`).bind(intoId, now, fromId, biz.businessId),
     db.prepare(`UPDATE biz_order_items SET customer_id = ?, updated_at = ? WHERE customer_id = ? AND business_id = ?`).bind(intoId, now, fromId, biz.businessId),
+    db.prepare(`UPDATE biz_wa_messages SET customer_id = ?, updated_at = ? WHERE customer_id = ? AND business_id = ?`).bind(intoId, now, fromId, biz.businessId),
     db
       .prepare(`UPDATE biz_customers SET phone = COALESCE(phone, ?), birthday = COALESCE(birthday, ?), notes = ?, updated_at = ? WHERE id = ?`)
       .bind(from.phone, from.birthday, notes, now, intoId),

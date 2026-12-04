@@ -31,6 +31,9 @@ interface PlatformModule {
   basePath: string;
   // biome-ignore lint/suspicious/noExplicitAny: cada módulo tem o seu Env do Hono.
   routes: () => Hono<any, any, any>;
+  /** Rotas sem login (com autenticação própria, ex.: o conector do WhatsApp), montadas em /api/connect<basePath>. */
+  // biome-ignore lint/suspicious/noExplicitAny: idem.
+  connectRoutes?: () => Hono<any, any, any>;
   hooks: ModuleHooks;
   scheduled?: (env: Env) => Promise<void>;
 }
@@ -51,6 +54,7 @@ app.use('/api/*', loadSession, apiRateLimit);
 app.route('/api', coreRoutes());
 
 for (const m of modules) {
+  if (m.connectRoutes) app.route(`/api/connect${m.basePath}`, m.connectRoutes());
   app.use(`/api${m.basePath}/*`, requireUser, requireHousehold, requireAdmin2FA);
   app.route(`/api${m.basePath}`, m.routes());
 }

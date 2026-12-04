@@ -13,3 +13,5 @@ coverage/
 .DS_Store
 !apps/platform/.env.staging
 !apps/platform/.env.production
+# Sessão do WhatsApp do conector (chaves de criptografia): nunca vai para o git
+apps/whatsapp-bridge/data/

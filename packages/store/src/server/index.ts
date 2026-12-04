@@ -1,5 +1,5 @@
 import type { CoreEnv, ModuleHooks } from '@familia/core';
-import { storeRoutes } from './routes';
+import { storeConnectRoutes, storeRoutes } from './routes';
 
 export * as storeService from './service';
 export type { BizCtx, StoreBindings, StoreEnv } from './access';
@@ -21,6 +21,8 @@ export const storeModule = {
   id: 'store',
   basePath: '/store',
   routes: storeRoutes,
+  /** Rotas sem login (chave própria), montadas em /api/connect/store: o conector do WhatsApp. */
+  connectRoutes: storeConnectRoutes,
   hooks,
   scheduled: undefined as ((env: CoreEnv) => Promise<void>) | undefined,
 };

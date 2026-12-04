@@ -35,6 +35,7 @@ import { BrandDot, NO_BRAND, useBrands } from '../brands';
 import { type PeriodChoice, PeriodPicker, useCycles } from '../period';
 import { ReplenishList, dueText } from '../replenish';
 import { EditSaleModal } from '../editSale';
+import { CustomerChat } from '../chat';
 import { CustomerHistory } from '../history';
 
 /** "25/12" ou "12-25" → "12-25" (MM-DD). */
@@ -224,8 +225,8 @@ function BrandShare({ sales }: { sales: Sale[] }) {
 
 // ---------- Ficha do cliente ----------
 
-type FichaTab = 'resumo' | 'compras' | 'pedidos' | 'fiado' | 'reposicao' | 'favoritos';
-const TABS: FichaTab[] = ['resumo', 'compras', 'pedidos', 'fiado', 'reposicao', 'favoritos'];
+type FichaTab = 'resumo' | 'whatsapp' | 'compras' | 'pedidos' | 'fiado' | 'reposicao' | 'favoritos';
+const TABS: FichaTab[] = ['resumo', 'whatsapp', 'compras', 'pedidos', 'fiado', 'reposicao', 'favoritos'];
 
 function Row({ k, v, tone }: { k: string; v: ReactNode; tone?: 'danger' | 'positive' }) {
   return (
@@ -407,6 +408,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
           onChange={setTab}
           options={[
             { value: 'resumo', label: 'Resumo' },
+            { value: 'whatsapp', label: 'WhatsApp' },
             { value: 'compras', label: 'Histórico', count: valid.length },
             { value: 'fiado', label: 'Deve', count: open.length },
             { value: 'pedidos', label: 'Pedidos', count: activeOrders.length },
@@ -440,6 +442,8 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
               </a>
             )}
           </div>
+        ) : tab === 'whatsapp' ? (
+          <CustomerChat customer={customer} />
         ) : tab === 'compras' ? (
           <CustomerHistory sales={sales.data ?? []} orders={orders.data ?? []} onEdit={canWrite ? setEditingSale : undefined} />
         ) : tab === 'pedidos' ? (
