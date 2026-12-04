@@ -13,6 +13,17 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '1.2',
+    date: '2026-12-04',
+    title: 'Editar venda e menu com visual novo',
+    items: [
+      'Loja · Vendas: venda lançada errado agora se edita, sem cancelar e lançar de novo. Dá para trocar produtos, quantidades, preços, desconto, forma de pagamento, cliente e data, com uma observação opcional. Fica em Vendas (⋯ → Editar venda ou no recibo) e na ficha da cliente.',
+      'Loja · Vendas: ao editar, o estoque é acertado pela diferença; a venda paga na hora passa a valer o total e a forma novos; no fiado, o que a cliente já pagou continua lançado. A venda mostra “editada em”.',
+      'App: menu com visual novo e ícones modernos, no computador e no celular. Item ativo em destaque, seletor de ambiente mais claro e cartão com a pessoa e o botão de sair.',
+      'Loja · Celular: barra de baixo com o item ativo em destaque e o ➕ maior; as ações rápidas e os blocos do “Mais” ganharam ícones.',
+    ],
+  },
+  {
     version: '1.1',
     date: '2026-12-04',
     title: 'Revista no ciclo, venda com encomenda e histórico da cliente',
