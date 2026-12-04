@@ -17,6 +17,7 @@ import {
   Select,
   cx,
   errorMessage,
+  formatDate,
   formatDateTime,
   matchesSearch,
   tableClass,
@@ -24,7 +25,7 @@ import {
   thClass,
 } from '@familia/ui';
 import { CATALOG_PART_PAGES, CATEGORIES, type Catalog, type CatalogItem, type Product, formatBRL, matchProduct } from '../../shared';
-import type { PartResult } from '../api';
+import { type PartResult, todayBR } from '../api';
 import { BrandDot, useBrands } from '../brands';
 import { useBiz } from '../context';
 import { Chips, RowMenu } from '../menu';
@@ -177,9 +178,9 @@ function NewCatalogModal({ onDone }: { onDone: (id?: string) => void }) {
               ))}
             </Select>
           </Field>
-          <Field label="Ciclo" hint={!brandCycles.length ? 'Cadastre os ciclos em Configurações.' : undefined}>
+          <Field label="Ciclo" hint="Deixe em branco: a IA lê o ciclo e a validade na capa (se não der, pergunto depois).">
             <Select className="w-full" value={cycleId} disabled={run.isPending || finished} onChange={(e) => setCycleId(e.target.value)}>
-              <option value="">—</option>
+              <option value="">Ler da revista</option>
               {brandCycles.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -276,6 +277,103 @@ function ResumeModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void
 
 // ---------- Lista de revistas ----------
 
+/** Validade da revista: vale até, acabou, começa ou sem data. */
+export function validityOf(c: Pick<Catalog, 'cycleStart' | 'cycleEnd'>, today = todayBR()) {
+  if (!c.cycleEnd || !c.cycleStart) return { tone: 'warn' as const, label: 'sem validade', active: false };
+  const d = (iso: string) => formatDate(iso).slice(0, 5);
+  if (c.cycleEnd < today) return { tone: 'neutral' as const, label: `acabou ${d(c.cycleEnd)}`, active: false };
+  if (c.cycleStart > today) return { tone: 'neutral' as const, label: `começa ${d(c.cycleStart)}`, active: false };
+  return { tone: 'accent' as const, label: `vale até ${d(c.cycleEnd)}`, active: true };
+}
+
+function ValidityPill({ c }: { c: Catalog }) {
+  const v = validityOf(c);
+  return <Pill tone={v.tone}>{v.label}</Pill>;
+}
+
+/** Até quando vale a revista: o que a IA leu da capa, um ciclo já cadastrado ou as datas. */
+function CycleModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void }) {
+  const { api, key } = useBiz();
+  const qc = useQueryClient();
+  const cycles = useCycles().filter((c) => c.brandId === catalog.brandId);
+  const brand = useBrands().all.find((b) => b.id === catalog.brandId);
+  const sug = catalog.cycleSuggestion;
+  const formId = useId();
+  const [cycleId, setCycleId] = useState('');
+  const [name, setName] = useState(sug?.name ?? catalog.cycleName ?? '');
+  const [startDate, setStart] = useState(sug?.startDate ?? catalog.cycleStart ?? todayBR());
+  const [endDate, setEnd] = useState(sug?.endDate ?? catalog.cycleEnd ?? '');
+  const save = useMutation({
+    mutationFn: () => api.setCatalogCycle(catalog.id, cycleId ? { cycleId } : { name: name.trim() || null, startDate, endDate }),
+    onSuccess: () => (qc.invalidateQueries({ queryKey: key }), onDone()),
+  });
+  const hint = catalog.cycleHint;
+  const days = brand?.learnedCycleDays ?? brand?.cycleDays ?? sug?.days ?? null;
+  return (
+    <Modal
+      title="Até quando a revista vale?"
+      onClose={onDone}
+      footer={
+        <>
+          <Button variant="outline" onClick={onDone}>
+            Cancelar
+          </Button>
+          <Button type="submit" form={formId} loading={save.isPending}>
+            Salvar
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        className="grid gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <p className="text-sm text-ink-2">
+          {hint?.endDate
+            ? `Li na capa: ${[hint.name, hint.startDate && `de ${formatDate(hint.startDate)}`, `até ${formatDate(hint.endDate)}`].filter(Boolean).join(' ')}.`
+            : hint?.name
+              ? `Li na capa “${hint.name}”, mas não a validade.`
+              : 'Não deu para ler a validade na revista.'}{' '}
+          Só os itens de revistas em vigor aparecem na venda e no pedido.
+          {days ? ` As revistas da ${catalog.brand} costumam durar ${days} dias.` : ''}
+        </p>
+        {cycles.length > 0 && (
+          <Field label="Ciclo já cadastrado">
+            <Select value={cycleId} onChange={(e) => setCycleId(e.target.value)}>
+              <option value="">Informar as datas abaixo</option>
+              {cycles.slice(0, 8).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} · {formatDate(c.startDate)} a {formatDate(c.endDate)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        {!cycleId && (
+          <>
+            <Field label="Ciclo">
+              <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder="ex.: Ciclo 18/2026" />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Começa">
+                <Input type="date" value={startDate} onChange={(e) => setStart(e.target.value)} />
+              </Field>
+              <Field label="Vale até">
+                <Input type="date" required value={endDate} onChange={(e) => setEnd(e.target.value)} />
+              </Field>
+            </div>
+          </>
+        )}
+        {save.isError && <p className="text-sm text-danger">{errorMessage(save.error)}</p>}
+      </form>
+    </Modal>
+  );
+}
+
 const statusOf = (c: Catalog) => {
   const done = c.parts.filter((p) => p.status === 'done').length;
   const errors = c.parts.filter((p) => p.status === 'error').length;
@@ -290,10 +388,12 @@ function CatalogList() {
   const usage = useQuery({ queryKey: [...key, 'ai-usage'], queryFn: api.aiUsage }).data;
   const [creating, setCreating] = useState(false);
   const [resuming, setResuming] = useState<Catalog | null>(null);
+  const [dating, setDating] = useState<Catalog | null>(null);
   const del = useMutation({ mutationFn: (id: string) => api.deleteCatalog(id), onSuccess: () => qc.invalidateQueries({ queryKey: key }) });
   const actions = (c: Catalog) => [
     { label: 'Ver produtos', to: `/loja/revistas/${c.id}` },
     { label: 'Continuar leitura', onSelect: () => setResuming(c), hidden: !canWrite || statusOf(c).complete },
+    { label: 'Até quando vale', onSelect: () => setDating(c), hidden: !canWrite },
     { label: 'Excluir', danger: true, hidden: !canWrite, onSelect: () => confirm(`Excluir a revista “${c.title}” e o que foi lido dela?`) && del.mutate(c.id) },
   ];
   const rows = list.data ?? [];
@@ -309,6 +409,7 @@ function CatalogList() {
       {(list.isError || del.isError) && <Notice tone="error">{errorMessage(list.error ?? del.error)}</Notice>}
       {creating && <NewCatalogModal onDone={(id) => (setCreating(false), id && navigate(`/loja/revistas/${id}`))} />}
       {resuming && <ResumeModal catalog={resuming} onDone={() => setResuming(null)} />}
+      {dating && <CycleModal catalog={dating} onDone={() => setDating(null)} />}
       {list.isLoading ? (
         <Loading />
       ) : !rows.length ? (
@@ -327,6 +428,9 @@ function CatalogList() {
                     <span className="block truncate font-semibold text-ink">{c.title}</span>
                     <span className="text-xs text-muted">
                       {[c.cycleName, `${c.items} produtos`, `${c.promos} promoções`, `${c.linked} ligados`].filter(Boolean).join(' · ')}
+                    </span>
+                    <span className="mt-1 block">
+                      <ValidityPill c={c} />
                     </span>
                   </Link>
                   {!s.complete && <Pill tone={s.errors ? 'danger' : 'warn'}>{`${s.done}/${c.parts.length}`}</Pill>}
@@ -362,7 +466,16 @@ function CatalogList() {
                           </Link>
                           <span className="block text-xs text-muted">{formatDateTime(c.createdAt)}</span>
                         </td>
-                        <td className={cx(tdClass, 'text-ink-2')}>{c.cycleName ?? '—'}</td>
+                        <td className={cx(tdClass, 'text-ink-2')}>
+                          <span className="block">{c.cycleName ?? '—'}</span>
+                          {canWrite && !c.cycleEnd ? (
+                            <button type="button" className="text-xs font-semibold text-accent hover:underline" onClick={() => setDating(c)}>
+                              Informar até quando vale
+                            </button>
+                          ) : (
+                            <ValidityPill c={c} />
+                          )}
+                        </td>
                         <td className={cx(tdClass, 'text-right tabular-nums')}>{c.pages}</td>
                         <td className={cx(tdClass, 'text-right tabular-nums')}>{c.items}</td>
                         <td className={cx(tdClass, 'text-right tabular-nums')}>{c.promos}</td>
@@ -512,6 +625,7 @@ function CatalogDetail({ id }: { id: string }) {
   const [linking, setLinking] = useState<CatalogItem | null>(null);
   const [creating, setCreating] = useState<CatalogItem | null>(null);
   const [resuming, setResuming] = useState(false);
+  const [dating, setDating] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const opening = useRef(false);
   const all = items.data ?? [];
@@ -585,7 +699,7 @@ function CatalogDetail({ id }: { id: string }) {
               ‹ Revistas
             </Link>{' '}
             · {catalog.brand}
-            {catalog.cycleName && ` · ${catalog.cycleName}`} · {catalog.pages} páginas
+            {catalog.cycleName && ` · ${catalog.cycleName}`} · {catalog.pages} páginas · {validityOf(catalog).label}
           </>
         }
         actions={
@@ -612,6 +726,17 @@ function CatalogDetail({ id }: { id: string }) {
       {resuming && <ResumeModal catalog={catalog} onDone={() => (setResuming(false), done())} />}
       {linking && <LinkModal item={linking} brand={catalog.brand} onDone={() => setLinking(null)} />}
       {creating && <CreateFromItemModal item={creating} onDone={() => setCreating(null)} />}
+      {dating && <CycleModal catalog={catalog} onDone={() => setDating(false)} />}
+      {!catalog.cycleEnd && s.done > 0 && (
+        <Notice tone="warn">
+          Não deu para saber até quando esta revista vale. Sem a validade, os produtos dela não aparecem na venda nem no pedido.{' '}
+          {canWrite && (
+            <button type="button" className="font-semibold underline" onClick={() => setDating(true)}>
+              Informar até quando vale
+            </button>
+          )}
+        </Notice>
+      )}
       <div className="mb-4 grid gap-3">
         <Chips<ItemFilter>
           label="Filtrar itens"

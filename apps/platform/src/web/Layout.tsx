@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useState } from 'react';
-import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { type HouseholdSummary, type Me, ROLE_LABEL } from '@familia/shared';
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { APP_VERSION, type HouseholdSummary, type Me, ROLE_LABEL } from '@familia/shared';
 import { ApiError, Loading, SessionContext, type WebModule, type Workspace, apiFetch, cx, getActiveHousehold, onApiError, setActiveHousehold } from '@familia/ui';
 import { signOut } from './lib/auth';
 import { usePublicConfig } from './lib/config';
@@ -165,6 +165,24 @@ function EnvSwitcher(props: { value: string; spaces: { module: WebModule; items:
   );
 }
 
+/** Versão que está rodando e o link para as novidades; avisa quando já tem uma mais nova publicada. */
+function VersionLink({ onNavigate }: { onNavigate?: () => void }) {
+  const config = usePublicConfig();
+  const outdated = Boolean(config.data?.version && config.data.version !== APP_VERSION);
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted">
+      <Link to="/novidades" onClick={onNavigate} className="hover:text-ink hover:underline">
+        Versão {APP_VERSION} · Novidades
+      </Link>
+      {outdated && (
+        <button type="button" onClick={() => window.location.reload()} className="rounded-md bg-accent-soft px-2 py-0.5 font-semibold text-accent">
+          Atualizar para {config.data!.version}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Conteúdo do menu lateral: igual no computador (fixo) e no celular (gaveta). */
 function Sidebar(props: {
   me: Me;
@@ -217,6 +235,7 @@ function Sidebar(props: {
         <button onClick={onLogout} className="mt-2 text-accent hover:underline">
           Sair
         </button>
+        <VersionLink onNavigate={onClose} />
       </div>
     </>
   );

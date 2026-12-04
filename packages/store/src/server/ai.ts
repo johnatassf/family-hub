@@ -4,7 +4,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { fail, isLocalUrl, newId, nowIso } from '@familia/core';
-import { type CatalogReadingItem, type ReceiptReading, normalizeCatalogItem } from '../shared';
+import { type CatalogReadingItem, type CycleHint, type ReceiptReading, normalizeCatalogItem } from '../shared';
 import { type BizCtx, canWrite } from './access';
 import { toBase64 } from './files';
 
@@ -108,9 +108,17 @@ const CatalogSchema = z.object({
       is_promo: z.boolean(),
     }),
   ),
+  /** Ciclo/campanha e validade impressos na capa (só na parte que começa na página 1). */
+  cycle: z
+    .object({
+      name: z.string().nullable(),
+      start: z.string().nullable(),
+      end: z.string().nullable(),
+    })
+    .nullable(),
 });
 
-const catalogPrompt = (brand: string, pages: number) => `Estas são ${pages} página(s) da revista de vendas da ${brand} (cosméticos, venda direta).
+const catalogPrompt = (brand: string, pages: number, cover: boolean, year: string) => `Estas são ${pages} página(s) da revista de vendas da ${brand} (cosméticos, venda direta).
 Liste TODOS os produtos à venda nessas páginas, na ordem em que aparecem. Para cada um:
 - page: o número da página DENTRO deste arquivo (1 a ${pages});
 - code: o código do produto (só os dígitos), ou null;
@@ -122,7 +130,12 @@ Liste TODOS os produtos à venda nessas páginas, na ordem em que aparecem. Para
 - promo: o texto da oferta ("leve 3 pague 2", "2º item 50%", "kit com 3 itens", "exclusivo"), ou null;
 - is_promo: true se o produto está em promoção ou oferta especial.
 Dê atenção especial às promoções: preços riscados, selos de desconto, "leve X pague Y", kits e brindes.
-Não invente: se o preço ou o código estiver ilegível, use null. Ignore páginas sem produtos (capa, índice, propaganda institucional).`;
+Não invente: se o preço ou o código estiver ilegível, use null. Ignore páginas sem produtos (capa, índice, propaganda institucional).
+${
+  cover
+    ? `Estas são as primeiras páginas: procure também o ciclo ou campanha da revista e a validade. cycle.name: como está impresso (ex.: "Ciclo 17/2026", "Campanha 18"); cycle.start e cycle.end: o primeiro e o último dia de validade no formato AAAA-MM-DD (se o ano não aparecer, use ${year}). Use null no que não aparecer; cycle = null se nada disso estiver impresso.`
+    : 'cycle: null.'
+}`;
 
 /** Modo de teste local: em vez de chamar a IA, lê os itens escritos em JSON no próprio arquivo enviado. */
 export const fakeAi = (env: AiEnv & { STORE_AI_FAKE?: string; APP_URL?: string }) => env.STORE_AI_FAKE === 'true' && isLocalUrl(env.APP_URL ?? '');
@@ -133,12 +146,16 @@ export type CatalogAiEnv = AiEnv & { STORE_AI_FAKE?: string; APP_URL?: string };
  * Lê uma parte da revista (PDF de até ~12 páginas). As páginas voltam já na numeração da revista inteira.
  * Usa streaming: a resposta pode ter muitos itens.
  */
-export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: BizCtx, part: { pdf: ArrayBuffer; brand: string; firstPage: number; lastPage: number }): Promise<CatalogReadingItem[]> {
+export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: BizCtx, part: { pdf: ArrayBuffer; brand: string; firstPage: number; lastPage: number }): Promise<{ items: CatalogReadingItem[]; cycle: CycleHint | null }> {
   const pages = part.lastPage - part.firstPage + 1;
   let items: z.infer<typeof CatalogSchema>['items'];
+  let cycle: z.infer<typeof CatalogSchema>['cycle'] = null;
+  const cover = part.firstPage === 1;
   if (fakeAi(env)) {
     const text = new TextDecoder().decode(part.pdf);
-    items = CatalogSchema.parse(JSON.parse(text.slice(text.indexOf('{')))).items;
+    const out = CatalogSchema.partial({ cycle: true }).parse(JSON.parse(text.slice(text.indexOf('{'))));
+    items = out.items;
+    cycle = out.cycle ?? null;
   } else {
     if (!env.ANTHROPIC_API_KEY) fail(503, 'AI_NOT_CONFIGURED', 'A leitura por IA ainda não foi ligada.');
     const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
@@ -154,7 +171,7 @@ export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: Bi
               role: 'user',
               content: [
                 { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: toBase64(part.pdf) } },
-                { type: 'text', text: catalogPrompt(part.brand, pages) },
+                { type: 'text', text: catalogPrompt(part.brand, pages, cover, new Date().toISOString().slice(0, 4)) },
               ],
             },
           ],
@@ -168,9 +185,13 @@ export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: Bi
     if (res.stop_reason === 'max_tokens') fail(422, 'VALIDATION', 'Essa parte tem produtos demais para uma leitura. Tente de novo; se repetir, avise.');
     if (res.stop_reason === 'refusal' || !res.parsed_output) fail(422, 'VALIDATION', 'Não consegui ler essa parte da revista.');
     items = res.parsed_output!.items;
+    cycle = res.parsed_output!.cycle;
   }
   const cents = (v: number | null) => (v === null || !Number.isFinite(v) || v <= 0 ? null : Math.round(v * 100));
-  return items
+  const isoDay = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
+  const hint: CycleHint | null =
+    cover && cycle ? { name: cycle.name?.trim().slice(0, 40) || null, startDate: isoDay(cycle.start), endDate: isoDay(cycle.end) } : null;
+  const list = items
     .filter((i) => i.name.trim())
     .map((i) =>
       normalizeCatalogItem({
@@ -185,4 +206,5 @@ export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: Bi
         isPromo: i.is_promo,
       }),
     );
+  return { items: list, cycle: hint && (hint.name || hint.endDate) ? hint : null };
 }

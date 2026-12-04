@@ -30,6 +30,8 @@ export const HOUSEHOLD_HEADER = 'X-Household-Id';
 
 export interface PublicConfig {
   appName: string;
+  /** Versão publicada no servidor (a tela compara com a que está rodando e oferece atualizar). */
+  version: string;
   turnstileSiteKey: string | null;
   googleEnabled: boolean;
   openSignup: boolean;
@@ -86,3 +88,5 @@ export interface AuditEntry {
   ip: string | null;
   createdAt: string;
 }
+
+export * from './releases';

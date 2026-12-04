@@ -1,7 +1,7 @@
 // Marcas cadastráveis (#3), ciclos/campanhas (#5) e configurações da loja.
 // Uma loja só, todas as marcas juntas: a marca filtra e consolida, nunca separa.
 import { fail, newId, nowIso } from '@familia/core';
-import { type Brand, type Cycle, DEFAULT_SETTINGS, type StoreSettings, cycleAt, foldKey, parseSettings, suggestNextCycle } from '../shared';
+import { type Brand, type Cycle, DEFAULT_SETTINGS, type StoreSettings, cycleAt, cycleLength, foldKey, learnedCycleDays, parseSettings, suggestNextCycle } from '../shared';
 import { type BizCtx, canWrite, todayBR } from './access';
 
 const DEFAULT_BRANDS: { name: string; color: string; cycleDays: number; keywords: string }[] = [
@@ -61,7 +61,17 @@ export async function listBrands(db: D1Database, biz: BizCtx): Promise<Brand[]> 
     )
     .bind(biz.businessId)
     .all<BrandRow>();
-  return results.map(toBrand);
+  const learned = await brandCycleDays(db, biz.businessId);
+  return results.map((r) => ({ ...toBrand(r), learnedCycleDays: learned.get(r.id) ?? null }));
+}
+
+/** Duração aprendida dos ciclos de cada marca (marca → dias), pelos ciclos cadastrados. */
+export async function brandCycleDays(db: D1Database, businessId: string) {
+  const { results } = await db
+    .prepare(`SELECT brand_id, start_date, end_date FROM biz_cycles WHERE business_id = ? ORDER BY start_date DESC LIMIT 300`)
+    .bind(businessId)
+    .all<{ brand_id: string; start_date: string; end_date: string }>();
+  return learnedCycleDays(results.map((r) => ({ brandId: r.brand_id, startDate: r.start_date, endDate: r.end_date })));
 }
 
 /** Marca cadastrada pelo nome (sem diferenciar acento e maiúsculas). Vazio → null; desconhecida → erro. */
@@ -252,7 +262,8 @@ export async function suggestCycle(db: D1Database, biz: BizCtx, brandId: string)
     .prepare(`SELECT name, end_date FROM biz_cycles WHERE business_id = ? AND brand_id = ? ORDER BY end_date DESC LIMIT 1`)
     .bind(biz.businessId, brandId)
     .first<{ name: string; end_date: string }>();
-  return suggestNextCycle(last ? { name: last.name, endDate: last.end_date } : null, b.cycle_days, todayBR());
+  const learned = (await brandCycleDays(db, biz.businessId)).get(brandId);
+  return suggestNextCycle(last ? { name: last.name, endDate: last.end_date } : null, cycleLength(learned, b.cycle_days), todayBR());
 }
 
 /** Nome do ciclo vigente de cada marca numa data: marca (nome) → nome do ciclo. */

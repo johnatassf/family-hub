@@ -1,10 +1,10 @@
 // Revista do ciclo (#17): o PDF chega em partes (o navegador corta), cada parte é guardada e lida pela IA,
 // e os itens são ligados aos produtos do cadastro pelo código, apelido ou nome.
 import { fail, newId, nowIso } from '@familia/core';
-import { type Catalog, type CatalogItem, type CatalogReadingItem, bestMatch, splitPages } from '../shared';
-import { type BizCtx, canWrite } from './access';
+import { type Catalog, type CatalogItem, type CatalogOffer, type CatalogReadingItem, type CycleHint, bestMatch, catalogCycleSuggestion, cycleLength, foldKey, splitPages } from '../shared';
+import { type BizCtx, canWrite, todayBR } from './access';
 import { type CatalogAiEnv, fakeAi, readCatalogPart } from './ai';
-import { resolveBrand } from './brands';
+import { brandCycleDays, createCycle, resolveBrand } from './brands';
 import { aliasStatement, matchCandidates } from './catalog';
 import { type FilesEnv, MAX_FILE_BYTES, deleteFiles, getFile, getFileBytes, putFile } from './files';
 import { createProduct } from './service';
@@ -20,6 +20,9 @@ interface CatalogRow {
   brand_id: string | null;
   cycle_id: string | null;
   cycle_name: string | null;
+  cycle_start: string | null;
+  cycle_end: string | null;
+  cycle_hint: string | null;
   title: string;
   file_name: string | null;
   pages: number;
@@ -42,10 +45,10 @@ interface PartRow {
 }
 
 export async function listCatalogs(db: D1Database, biz: BizCtx): Promise<Catalog[]> {
-  const [cats, parts] = await db.batch([
+  const [cats, parts, cycleRows, brandRows] = await db.batch([
     db
       .prepare(
-        `SELECT c.*, y.name AS cycle_name,
+        `SELECT c.*, y.name AS cycle_name, y.start_date AS cycle_start, y.end_date AS cycle_end,
                 (SELECT COUNT(*) FROM biz_catalog_items i WHERE i.catalog_id = c.id) AS items,
                 (SELECT COUNT(*) FROM biz_catalog_items i WHERE i.catalog_id = c.id AND i.is_promo = 1) AS promos,
                 (SELECT COUNT(*) FROM biz_catalog_items i WHERE i.catalog_id = c.id AND i.product_id IS NOT NULL) AS linked
@@ -54,7 +57,13 @@ export async function listCatalogs(db: D1Database, biz: BizCtx): Promise<Catalog
       )
       .bind(biz.businessId),
     db.prepare(`SELECT p.* FROM biz_catalog_parts p JOIN biz_catalogs c ON c.id = p.catalog_id WHERE c.business_id = ? ORDER BY p.part`).bind(biz.businessId),
+    db.prepare(`SELECT y.brand_id, y.name, y.end_date FROM biz_cycles y WHERE y.business_id = ? ORDER BY y.end_date`).bind(biz.businessId),
+    db.prepare(`SELECT id, cycle_days FROM biz_brands WHERE business_id = ?`).bind(biz.businessId),
   ]);
+  const lastCycle = new Map<string, { name: string; endDate: string }>();
+  for (const y of cycleRows!.results as { brand_id: string; name: string; end_date: string }[]) lastCycle.set(y.brand_id, { name: y.name, endDate: y.end_date });
+  const brandDays = new Map((brandRows!.results as { id: string; cycle_days: number | null }[]).map((b) => [b.id, b.cycle_days]));
+  const learned = await brandCycleDays(db, biz.businessId);
   const partsBy = new Map<string, Catalog['parts']>();
   for (const p of parts!.results as PartRow[]) {
     partsBy.set(p.catalog_id, [
@@ -62,7 +71,10 @@ export async function listCatalogs(db: D1Database, biz: BizCtx): Promise<Catalog
       { part: p.part, firstPage: p.first_page, lastPage: p.last_page, status: p.status, items: p.items, error: p.error, hasFile: Boolean(p.file_key) },
     ]);
   }
-  return (cats!.results as CatalogRow[]).map((c) => ({
+  return (cats!.results as CatalogRow[]).map((c) => {
+    const hint = parseHint(c.cycle_hint);
+    const days = cycleLength(c.brand_id ? learned.get(c.brand_id) : null, c.brand_id ? brandDays.get(c.brand_id) : null);
+    return {
     id: c.id,
     brand: c.brand,
     brandId: c.brand_id,
@@ -77,8 +89,22 @@ export async function listCatalogs(db: D1Database, biz: BizCtx): Promise<Catalog
     items: c.items,
     promos: c.promos,
     linked: c.linked,
-  }));
+    cycleStart: c.cycle_start,
+    cycleEnd: c.cycle_end,
+    cycleHint: hint,
+    cycleSuggestion: c.cycle_id ? null : catalogCycleSuggestion(hint, (c.brand_id && lastCycle.get(c.brand_id)) || null, days, c.created_at.slice(0, 10)),
+  };
+  });
 }
+
+const parseHint = (raw: string | null): CycleHint | null => {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as CycleHint;
+  } catch {
+    return null;
+  }
+};
 
 /** Registra a revista e as partes (o navegador corta o PDF com o mesmo `partPages`). */
 export async function createCatalog(
@@ -127,7 +153,10 @@ async function pruneFiles(env: FilesEnv, db: D1Database, businessId: string) {
 }
 
 async function ownCatalog(db: D1Database, biz: BizCtx, id: string) {
-  const c = await db.prepare(`SELECT id, brand, pages FROM biz_catalogs WHERE id = ? AND business_id = ?`).bind(id, biz.businessId).first<{ id: string; brand: string; pages: number }>();
+  const c = await db
+    .prepare(`SELECT id, brand, brand_id, cycle_id, pages, created_at FROM biz_catalogs WHERE id = ? AND business_id = ?`)
+    .bind(id, biz.businessId)
+    .first<{ id: string; brand: string; brand_id: string | null; cycle_id: string | null; pages: number; created_at: string }>();
   if (!c) fail(404, 'NOT_FOUND', 'Revista não encontrada.');
   return c!;
 }
@@ -162,8 +191,9 @@ export async function readPart(env: Env, db: D1Database, biz: BizCtx, catalogId:
   const bytes = pdf ?? (p.file_key ? await getFileBytes(env, p.file_key) : null);
   if (!bytes) fail(409, 'CONFLICT', 'O arquivo dessa parte não está mais guardado. Envie a revista de novo.');
   let items: CatalogReadingItem[];
+  let hint: CycleHint | null;
   try {
-    items = await readCatalogPart(env, db, biz, { pdf: bytes!, brand: cat.brand, firstPage: p.first_page, lastPage: p.last_page });
+    ({ items, cycle: hint } = await readCatalogPart(env, db, biz, { pdf: bytes!, brand: cat.brand, firstPage: p.first_page, lastPage: p.last_page }));
   } catch (e) {
     const message = e instanceof Error ? e.message : 'Falha na leitura.';
     await db.prepare(`UPDATE biz_catalog_parts SET status = 'error', error = ?, updated_at = ? WHERE catalog_id = ? AND part = ?`).bind(message.slice(0, 300), nowIso(), catalogId, part).run();
@@ -187,7 +217,104 @@ export async function readPart(env: Env, db: D1Database, biz: BizCtx, catalogId:
     db.prepare(`UPDATE biz_catalog_parts SET status = 'done', items = ?, error = NULL, updated_at = ? WHERE catalog_id = ? AND part = ?`).bind(items.length, now, catalogId, part),
     db.prepare(`UPDATE biz_catalogs SET updated_at = ? WHERE id = ?`).bind(now, catalogId),
   ]);
+  // A capa diz o ciclo: guarda o que foi lido e, com a data de fim, já liga a revista ao ciclo da marca.
+  if (hint) {
+    await db.prepare(`UPDATE biz_catalogs SET cycle_hint = ? WHERE id = ?`).bind(JSON.stringify(hint), catalogId).run();
+    if (!cat.cycle_id && cat.brand_id && hint.endDate) await attachCycle(db, biz, cat, hint);
+  }
   return { part, status: 'done' as const, items: items.length, error: null };
+}
+
+/**
+ * Liga a revista a um ciclo da marca: o mesmo ciclo se já existir (mesmo nome ou mesmas datas), senão cria.
+ * O que faltar (começo, nome) vem da duração de sempre da marca.
+ */
+async function attachCycle(db: D1Database, biz: BizCtx, cat: { id: string; brand_id: string | null; created_at: string }, hint: CycleHint) {
+  if (!cat.brand_id) fail(400, 'VALIDATION', 'A revista está sem marca.');
+  const brandId = cat.brand_id!;
+  const { results } = await db
+    .prepare(`SELECT id, name, start_date, end_date FROM biz_cycles WHERE business_id = ? AND brand_id = ? ORDER BY end_date`)
+    .bind(biz.businessId, brandId)
+    .all<{ id: string; name: string; start_date: string; end_date: string }>();
+  const b = await db.prepare(`SELECT cycle_days FROM biz_brands WHERE id = ?`).bind(brandId).first<{ cycle_days: number | null }>();
+  const days = cycleLength((await brandCycleDays(db, biz.businessId)).get(brandId), b?.cycle_days);
+  const last = results.at(-1);
+  const want = catalogCycleSuggestion(hint, last ? { name: last.name, endDate: last.end_date } : null, days, cat.created_at.slice(0, 10));
+  const same = results.find(
+    (y) =>
+      (y.start_date === want.startDate && y.end_date === want.endDate) ||
+      (hint.name !== null && foldKey(y.name) === foldKey(hint.name) && y.start_date <= want.endDate && y.end_date >= want.startDate),
+  );
+  const cycleId = same?.id ?? (await createCycle(db, biz, { brandId, name: want.name, startDate: want.startDate, endDate: want.endDate })).id;
+  await db.prepare(`UPDATE biz_catalogs SET cycle_id = ?, updated_at = ? WHERE id = ?`).bind(cycleId, nowIso(), cat.id).run();
+  return cycleId;
+}
+
+/** Até quando vale a revista: um ciclo já cadastrado ou as datas (cria o ciclo da marca, se ainda não existir). */
+export async function setCatalogCycle(
+  db: D1Database,
+  biz: BizCtx,
+  catalogId: string,
+  input: { cycleId?: string | null; name?: string | null; startDate?: string | null; endDate?: string | null },
+) {
+  canWrite(biz);
+  const cat = await ownCatalog(db, biz, catalogId);
+  if (input.cycleId) {
+    const ok = await db.prepare(`SELECT 1 FROM biz_cycles WHERE id = ? AND business_id = ? AND brand_id IS ?`).bind(input.cycleId, biz.businessId, cat.brand_id).first();
+    if (!ok) fail(400, 'VALIDATION', 'Ciclo não encontrado nesta marca.');
+    await db.prepare(`UPDATE biz_catalogs SET cycle_id = ?, updated_at = ? WHERE id = ?`).bind(input.cycleId, nowIso(), catalogId).run();
+    return { cycleId: input.cycleId };
+  }
+  if (!input.endDate) fail(400, 'VALIDATION', 'Informe até quando a revista vale.');
+  return { cycleId: await attachCycle(db, biz, cat, { name: input.name?.trim() || null, startDate: input.startDate ?? null, endDate: input.endDate! }) };
+}
+
+/** Itens das revistas com ciclo em vigor hoje: entram na busca da venda e do pedido. */
+export async function activeOffers(db: D1Database, biz: BizCtx, date = todayBR()): Promise<CatalogOffer[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT i.id, i.catalog_id, c.brand, y.name AS cycle_name, y.end_date, i.code, i.name, i.size, i.price_cents, i.regular_price_cents, i.discount_pct,
+              i.promo_text, i.is_promo, i.product_id, i.page
+         FROM biz_catalog_items i JOIN biz_catalogs c ON c.id = i.catalog_id JOIN biz_cycles y ON y.id = c.cycle_id
+        WHERE i.business_id = ? AND y.start_date <= ? AND y.end_date >= ?
+        ORDER BY i.is_promo DESC, i.name COLLATE NOCASE
+        LIMIT 5000`,
+    )
+    .bind(biz.businessId, date, date)
+    .all<{
+      id: string;
+      catalog_id: string;
+      brand: string;
+      cycle_name: string;
+      end_date: string;
+      code: string | null;
+      name: string;
+      size: string | null;
+      price_cents: number | null;
+      regular_price_cents: number | null;
+      discount_pct: number | null;
+      promo_text: string | null;
+      is_promo: number;
+      product_id: string | null;
+      page: number | null;
+    }>();
+  return results.map((r) => ({
+    id: r.id,
+    catalogId: r.catalog_id,
+    brand: r.brand,
+    cycleName: r.cycle_name,
+    cycleEnd: r.end_date,
+    code: r.code,
+    name: r.name,
+    size: r.size,
+    priceCents: r.price_cents,
+    regularPriceCents: r.regular_price_cents,
+    discountPct: r.discount_pct,
+    promoText: r.promo_text,
+    isPromo: Boolean(r.is_promo),
+    productId: r.product_id,
+    page: r.page,
+  }));
 }
 
 export async function partFile(env: FilesEnv, db: D1Database, biz: BizCtx, catalogId: string, part: number) {

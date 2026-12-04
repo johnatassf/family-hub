@@ -6,6 +6,7 @@ import type {
   Business,
   Catalog,
   CatalogItem,
+  CatalogOffer,
   Customer,
   Cycle,
   OrderItem,
@@ -149,6 +150,9 @@ export function storeApi(bid: string) {
     rereadCatalogPart: (id: string, part: number) => apiFetch<PartResult>(`${b}/catalogs/${enc(id)}/parts/${part}/read`, { method: 'POST' }),
     catalogPartFile: (id: string, part: number) => apiFetch<Blob>(`${b}/catalogs/${enc(id)}/parts/${part}/file`, { blob: true }),
     catalogItems: (id: string) => apiFetch<CatalogItem[]>(`${b}/catalogs/${enc(id)}/items`),
+    setCatalogCycle: (id: string, x: { cycleId?: string | null; name?: string | null; startDate?: string | null; endDate?: string | null }) =>
+      apiFetch<{ cycleId: string }>(`${b}/catalogs/${enc(id)}/cycle`, { method: 'PUT', body: x }),
+    catalogOffers: () => apiFetch<CatalogOffer[]>(`${b}/catalog-offers`),
     relinkCatalog: (id: string) => apiFetch<{ linked: number }>(`${b}/catalogs/${enc(id)}/relink`, { method: 'POST' }),
     linkCatalogItem: (id: string, productId: string | null) => apiFetch(`${b}/catalog-items/${enc(id)}`, { method: 'PATCH', body: { productId } }),
     productFromCatalogItem: (id: string, category?: string | null) => apiFetch<{ id: string }>(`${b}/catalog-items/${enc(id)}/product`, { method: 'POST', body: { category: category ?? null } }),

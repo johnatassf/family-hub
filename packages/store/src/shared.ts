@@ -330,6 +330,8 @@ export interface Brand {
   minOrderPoints: number | null;
   keywords: string | null;
   products: number;
+  /** Quanto os ciclos da marca costumam durar, pelos ciclos já cadastrados (a maioria vem das revistas); null com menos de 2. */
+  learnedCycleDays?: number | null;
 }
 
 export interface Cycle {
@@ -401,6 +403,34 @@ export function suggestNextCycle(last: { name: string; endDate: string } | null,
     name = m ? `${last.name.slice(0, m.index)}${Number(m[0]) + 1}${last.name.slice(m.index + m[0].length)}` : `${last.name} (seguinte)`;
   }
   return { name, startDate, endDate, orderDeadline: plusDays(endDate, -2) };
+}
+
+/** Duração do ciclo da marca: a aprendida (mediana dos ciclos), senão a informada na marca, senão 21 dias. */
+export const cycleLength = (learned: number | null | undefined, brandDays: number | null | undefined) => learned || (brandDays && brandDays > 0 ? brandDays : 21);
+
+/** Mediana das durações dos ciclos de cada marca (2 ciclos ou mais). */
+export function learnedCycleDays(cycles: { brandId: string; startDate: string; endDate: string }[]) {
+  const by = new Map<string, number[]>();
+  for (const c of cycles) {
+    const d = daysBetween(c.startDate, c.endDate) + 1;
+    if (d >= 3 && d <= 120) by.set(c.brandId, [...(by.get(c.brandId) ?? []), d]);
+  }
+  const out = new Map<string, number>();
+  for (const [b, ds] of by) if (ds.length >= 2) out.set(b, median(ds)!);
+  return out;
+}
+
+/**
+ * Até quando vale uma revista: usa o que foi lido na capa e completa o resto com a duração de sempre da marca.
+ * Sem nada lido, emenda no último ciclo da marca (se ele terminou há pouco) ou começa no dia em que a revista subiu.
+ */
+export function catalogCycleSuggestion(hint: CycleHint | null, last: { name: string; endDate: string } | null, days: number, day: string) {
+  const next = suggestNextCycle(last, days, day);
+  let startDate = hint?.startDate ?? null;
+  let endDate = hint?.endDate ?? null;
+  if (!startDate) startDate = endDate ? plusDays(endDate, 1 - days) : last && last.endDate >= plusDays(day, -days) && last.endDate < day ? next.startDate : day;
+  if (!endDate || endDate < startDate) endDate = plusDays(startDate, days - 1);
+  return { name: hint?.name ?? next.name, startDate, endDate, days };
 }
 
 // ---------- Catálogo: busca do produto pelo código, apelido ou nome (#4) ----------
@@ -658,6 +688,32 @@ export interface Catalog {
   items: number;
   promos: number;
   linked: number;
+  /** Validade da revista (do ciclo ligado). */
+  cycleStart: string | null;
+  cycleEnd: string | null;
+  /** O que a IA leu da capa. */
+  cycleHint: CycleHint | null;
+  /** Sem ciclo: a sugestão para a tela pedir até quando vale. */
+  cycleSuggestion: { name: string; startDate: string; endDate: string; days: number } | null;
+}
+
+/** Item de revista de um ciclo em vigor, para escolher na venda e no pedido. */
+export interface CatalogOffer {
+  id: string;
+  catalogId: string;
+  brand: string;
+  cycleName: string;
+  cycleEnd: string;
+  code: string | null;
+  name: string;
+  size: string | null;
+  priceCents: number | null;
+  regularPriceCents: number | null;
+  discountPct: number | null;
+  promoText: string | null;
+  isPromo: boolean;
+  productId: string | null;
+  page: number | null;
 }
 
 export interface CatalogItem {
@@ -688,6 +744,13 @@ export interface CatalogReadingItem {
   discountPct: number | null;
   promoText: string | null;
   isPromo: boolean;
+}
+
+/** Ciclo lido na capa da revista (o que deu para ler). */
+export interface CycleHint {
+  name: string | null;
+  startDate: string | null;
+  endDate: string | null;
 }
 
 /** Páginas por parte enviada à IA (fica bem abaixo de 100 mil tokens por leitura). */

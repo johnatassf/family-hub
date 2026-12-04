@@ -2,9 +2,10 @@
 // Ficam fora da página de Pedidos porque a ficha do cliente e o ➕ também abrem.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
-import { ApiError, Button, Field, Input, Notice, Select, centsToInput, cx, errorMessage, formatDate, parseBRL, whatsappLink } from '@familia/ui';
+import { ApiError, Button, Field, Input, Notice, Pill, Select, centsToInput, cx, errorMessage, formatDate, parseBRL, whatsappLink } from '@familia/ui';
 import {
   type BrandOrder,
+  type CatalogOffer,
   type OrderItem,
   PAYMENT_LABEL,
   PAYMENT_METHODS,
@@ -21,6 +22,7 @@ import { BrandDot, brandOptions, useBrands } from './brands';
 import { useBiz } from './context';
 import { Chips } from './menu';
 import { Modal } from './modal';
+import { OfferBadge, OfferInfo, OfferPrice, searchOffers, useOffers } from './offers';
 
 const fold = (s: string | null | undefined) =>
   (s ?? '')
@@ -78,8 +80,29 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
 
   const brands = useBrands();
   const catalog = (products.data ?? []).filter((p) => p.active && p.kind !== 'supply');
+  const offers = useOffers();
+  // O que tem no estoque vem primeiro; depois o resto do cadastro e os itens da revista em vigor.
   const found =
-    search.trim().length >= 2 ? catalog.filter((p) => fold(`${p.name} ${p.sku ?? ''} ${p.brand ?? ''} ${(p.aliases ?? []).join(' ')}`).includes(fold(search))).slice(0, 6) : [];
+    search.trim().length >= 2
+      ? catalog
+          .filter((p) => fold(`${p.name} ${p.sku ?? ''} ${p.brand ?? ''} ${(p.aliases ?? []).join(' ')}`).includes(fold(search)))
+          .sort((a, b) => Number((b.stockQty ?? 0) > 0) - Number((a.stockQty ?? 0) > 0))
+          .slice(0, 6)
+      : [];
+  const foundOffers = search.trim().length >= 2 ? searchOffers(offers.all, search, { limit: 8 }) : [];
+  const lineFromOffer = (o: CatalogOffer): Line => {
+    const p = o.productId ? catalog.find((c) => c.id === o.productId) : undefined;
+    return {
+      key: crypto.randomUUID(),
+      productId: p?.id ?? null,
+      description: p?.name ?? o.name,
+      brand: o.brand,
+      code: o.code ?? p?.sku ?? '',
+      qty: 1,
+      price: o.priceCents !== null ? centsToInput(o.priceCents) : p?.priceCents != null ? centsToInput(p.priceCents) : '',
+      cost: p?.costCents ?? null,
+    };
+  };
 
   const update = (k: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...patch } : l)));
   const fromText = () => {
@@ -193,7 +216,7 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
 
         <div className="grid gap-2">
           <div className="flex flex-wrap gap-2">
-            <Input type="search" className="min-w-0 flex-1" placeholder="Buscar no cadastro: nome ou código" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar produto" />
+            <Input type="search" className="min-w-0 flex-1" placeholder="Buscar no estoque, no cadastro ou na revista: nome ou código" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar produto" />
             <Button variant="outline" onClick={() => setPaste(paste === null ? '' : null)}>
               Colar lista
             </Button>
@@ -229,12 +252,36 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
                   >
                     <BrandDot brand={p.brand} />
                     <span className="flex-1 truncate">{p.name}</span>
+                    {(p.stockQty ?? 0) > 0 && <Pill>tem {p.stockQty} no estoque</Pill>}
+                    <OfferBadge o={offers.byProduct.get(p.id)} />
                     {p.sku && <span className="text-xs text-muted">{p.sku}</span>}
                     <span className="font-semibold tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : ''}</span>
                   </button>
                 </li>
               ))}
             </ul>
+          )}
+          {foundOffers.length > 0 && (
+            <div className="grid gap-1 rounded-xl border border-line p-1">
+              <p className="px-3 pt-1 text-xs font-semibold text-muted">Na revista em vigor</p>
+              <ul className="grid gap-1">
+                {foundOffers.map((o) => {
+                  const p = o.productId ? catalog.find((c) => c.id === o.productId) : undefined;
+                  return (
+                    <li key={o.id}>
+                      <button
+                        type="button"
+                        onClick={() => (setLines((ls) => [...ls, lineFromOffer(o)]), setSearch(''))}
+                        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-card-2"
+                      >
+                        <OfferInfo o={o} stock={p?.stockQty ?? null} />
+                        <OfferPrice o={o} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
           )}
           {paste !== null && (
             <div className="grid gap-2 rounded-xl bg-card-2 p-3">

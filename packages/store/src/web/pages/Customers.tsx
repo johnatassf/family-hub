@@ -34,6 +34,7 @@ import { NewOrderModal } from '../orders';
 import { BrandDot, NO_BRAND, useBrands } from '../brands';
 import { type PeriodChoice, PeriodPicker, useCycles } from '../period';
 import { ReplenishList, dueText } from '../replenish';
+import { CustomerHistory } from '../history';
 
 /** "25/12" ou "12-25" → "12-25" (MM-DD). */
 const toBirthday = (s: string) => {
@@ -274,7 +275,7 @@ function ReceiveInline({ sale, onDone }: { sale: Sale; onDone: () => void }) {
   );
 }
 
-function Ficha({ customer, all }: { customer: Customer; all: Customer[] }) {
+function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]; onClose: () => void }) {
   const { api, key, canWrite } = useBiz();
   const [merging, setMerging] = useState(false);
   const cycles = useCycles();
@@ -347,27 +348,26 @@ function Ficha({ customer, all }: { customer: Customer; all: Customer[] }) {
       : null;
 
   return (
-    <section aria-label={`Ficha de ${customer.name}`} className="min-w-0 rounded-2xl border border-line bg-card">
-      <div className="flex items-center gap-3 p-4 sm:p-5">
-        <Link to="/loja/clientes" className="-ml-1 rounded-lg px-2 py-1 text-xl text-ink-2 hover:bg-card-2 lg:hidden" aria-label="Voltar para a lista">
-          ‹
-        </Link>
-        <span aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-full bg-accent-soft font-bold text-accent">
-          {initials(customer.name)}
+    <Modal
+      xl
+      onClose={onClose}
+      title={
+        <span className="flex min-w-0 items-center gap-3">
+          <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent-soft text-base font-bold text-accent">
+            {initials(customer.name)}
+          </span>
+          <span className="min-w-0">
+            <span className="block truncate">{customer.name}</span>
+            <span className="block truncate text-xs font-normal text-muted">
+              {customer.phone ?? 'sem WhatsApp'}
+              {customer.birthday && ` · aniversário ${showBirthday(customer.birthday)}`}
+              {customer.balanceCents > 0 && <span className="font-semibold text-danger"> · deve {formatBRL(customer.balanceCents)}</span>}
+            </span>
+          </span>
         </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-lg font-bold text-ink">{customer.name}</h2>
-          <p className="truncate text-xs text-muted">
-            {customer.phone ?? 'sem WhatsApp'}
-            {customer.birthday && ` · aniversário ${showBirthday(customer.birthday)}`}
-          </p>
-        </div>
-        <Link to="/loja/clientes" className="hidden rounded-lg px-2 py-1 text-muted hover:bg-card-2 hover:text-ink lg:block" aria-label="Fechar ficha">
-          ✕
-        </Link>
-      </div>
-
-      <div className="grid grid-cols-5 gap-2 px-4 pb-4 sm:px-5">
+      }
+    >
+      <div className="grid grid-cols-5 gap-2 pb-4">
         {wa ? (
           <a href={wa} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center rounded-xl bg-positive/15 text-xs font-semibold text-success-ink">
             WhatsApp
@@ -397,23 +397,23 @@ function Ficha({ customer, all }: { customer: Customer; all: Customer[] }) {
       {ordering && <NewOrderModal customerId={customer.id} onClose={() => setOrdering(false)} />}
       {merging && <MergeCustomerModal customer={customer} all={all} onDone={(into) => (setMerging(false), into && navigate(`/loja/clientes/${into}`, { replace: true }))} />}
 
-      <div className="px-2 sm:px-3">
+      <div className="-mx-2">
         <Tabs<FichaTab>
           label="Seções do cliente"
           value={tab}
           onChange={setTab}
           options={[
             { value: 'resumo', label: 'Resumo' },
-            { value: 'compras', label: 'Compras', count: valid.length },
+            { value: 'compras', label: 'Histórico', count: valid.length },
+            { value: 'fiado', label: 'Deve', count: open.length },
             { value: 'pedidos', label: 'Pedidos', count: activeOrders.length },
-            { value: 'fiado', label: 'Fiado', count: open.length },
             { value: 'reposicao', label: 'Reposição', count: soon.length },
             { value: 'favoritos', label: 'Favoritos' },
           ]}
         />
       </div>
 
-      <div role="tabpanel" className="p-4 sm:p-5">
+      <div role="tabpanel" className="py-4">
         {sales.isError && <Notice tone="error">{errorMessage(sales.error)}</Notice>}
         {sales.isLoading ? (
           <Loading />
@@ -438,25 +438,7 @@ function Ficha({ customer, all }: { customer: Customer; all: Customer[] }) {
             )}
           </div>
         ) : tab === 'compras' ? (
-          sales.data?.length ? (
-            <ul className="grid gap-2">
-              {sales.data.map((s) => (
-                <li key={s.id} className={cx('rounded-xl border border-line p-3 text-sm', s.status === 'canceled' && 'opacity-50')}>
-                  <div className="flex justify-between gap-3">
-                    <span className="font-semibold text-ink">{formatDate(s.date)}</span>
-                    <span className={cx('font-semibold tabular-nums', s.status === 'canceled' && 'line-through')}>{formatBRL(s.totalCents)}</span>
-                  </div>
-                  <p className="mt-1 text-xs text-ink-2">{s.items.map((i) => `${i.qty}× ${i.description}`).join(', ')}</p>
-                  <p className="mt-1 text-xs text-muted">
-                    {s.status === 'canceled' ? 'Cancelada' : PAYMENT_LABEL[s.paymentMethod]}
-                    {s.balanceCents > 0 && s.status !== 'canceled' && <span className="ml-2 font-semibold text-warn">deve {formatBRL(s.balanceCents)}</span>}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <Empty>Nenhuma compra registrada.</Empty>
-          )
+          <CustomerHistory sales={sales.data ?? []} orders={orders.data ?? []} />
         ) : tab === 'pedidos' ? (
           orders.data?.length ? (
             <ul className="grid gap-2">
@@ -548,7 +530,7 @@ function Ficha({ customer, all }: { customer: Customer; all: Customer[] }) {
         )}
       </div>
       {canWrite && (
-        <div className="border-t border-line p-4 text-xs text-muted sm:px-5">
+        <div className="border-t border-line pt-4 text-xs text-muted">
           Para uma nova venda já com a cliente escolhida, use <b>Venda</b>.{' '}
           <button type="button" className="font-semibold text-accent hover:underline" onClick={() => navigate(`/loja/vender?cliente=${customer.id}`)}>
             Abrir venda
@@ -559,7 +541,7 @@ function Ficha({ customer, all }: { customer: Customer; all: Customer[] }) {
           </button>
         </div>
       )}
-    </section>
+    </Modal>
   );
 }
 
@@ -654,15 +636,13 @@ export function Customers() {
 
   return (
     <>
-      <div className={cx(selected && 'hidden lg:block')}>
-        <PageHeader eyebrow={business.name} title="Clientes" actions={canWrite && <Button onClick={() => setCreating(true)}>+ Novo cliente</Button>} />
-      </div>
+      <PageHeader eyebrow={business.name} title="Clientes" actions={canWrite && <Button onClick={() => setCreating(true)}>+ Novo cliente</Button>} />
       {customers.isError && <Notice tone="error">{errorMessage(customers.error)}</Notice>}
       {creating && <CustomerForm onDone={(id) => (setCreating(false), id && open(id))} />}
       {mergingFrom && <MergeCustomerModal customer={mergingFrom} all={all} onDone={() => setMergingFrom(null)} />}
 
-      <div className={cx('grid items-start gap-5', selected && 'lg:grid-cols-[minmax(0,1fr)_minmax(340px,400px)]')}>
-        <div className={cx('min-w-0', selected && 'hidden lg:block')}>
+      <div className="grid items-start gap-5">
+        <div className="min-w-0">
           <div className="mb-3 grid gap-3">
             <Input
               type="search"
@@ -845,13 +825,13 @@ export function Customers() {
                     </tbody>
                   </table>
                 </div>
-                <p className="mt-3 text-xs text-muted">{list.length} cliente(s) · clique no nome para abrir a ficha ao lado.</p>
+                <p className="mt-3 text-xs text-muted">{list.length} cliente(s) · clique no nome para abrir a ficha.</p>
               </Card>
             </>
           )}
         </div>
 
-        {selected && <Ficha key={selected.id} customer={selected} all={all} />}
+        {selected && <Ficha key={selected.id} customer={selected} all={all} onClose={() => navigate('/loja/clientes')} />}
       </div>
     </>
   );

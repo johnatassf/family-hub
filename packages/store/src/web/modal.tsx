@@ -2,12 +2,15 @@
 import { type ReactNode, useEffect, useId, useRef } from 'react';
 import { cx } from '@familia/ui';
 
+const stack: symbol[] = [];
+
 export function Modal({
   title,
   onClose,
   children,
   footer,
   wide = false,
+  xl = false,
 }: {
   title: ReactNode;
   onClose: () => void;
@@ -15,12 +18,17 @@ export function Modal({
   /** Botões fixos no rodapé (salvar, cancelar). */
   footer?: ReactNode;
   wide?: boolean;
+  /** Bem larga no computador (ficha da cliente). */
+  xl?: boolean;
 }) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
+    // Janela aberta por cima de outra: só a de cima responde ao Esc.
+    const me = Symbol('modal');
+    stack.push(me);
     const previousFocus = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -28,6 +36,7 @@ export function Modal({
     const first = box.current?.querySelector<HTMLElement>('input:not([type=hidden]), select, textarea');
     (first ?? box.current)?.focus();
     const onKey = (e: KeyboardEvent) => {
+      if (stack.at(-1) !== me) return;
       if (e.key === 'Escape') close.current();
       if (e.key !== 'Tab' || !box.current) return;
       const focusable = [...box.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex="0"]')];
@@ -45,7 +54,8 @@ export function Modal({
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = previousOverflow;
+      stack.splice(stack.indexOf(me), 1);
+      if (!stack.length) document.body.style.overflow = previousOverflow;
       previousFocus?.focus?.();
     };
   }, []);
@@ -60,7 +70,7 @@ export function Modal({
         tabIndex={-1}
         className={cx(
           'relative flex max-h-[94vh] w-full flex-col rounded-t-3xl bg-card text-ink shadow-2xl outline-none sm:rounded-3xl',
-          wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
+          xl ? 'sm:max-w-5xl' : wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
         )}
       >
         <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">

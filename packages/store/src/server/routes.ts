@@ -457,6 +457,14 @@ function registerCatalogRoutes(b: Hono<StoreEnv>) {
   });
   b.post('/catalogs/:id/parts/:part/read', async (c) => c.json(await catalogs.readPart(c.env, c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')))));
   b.get('/catalogs/:id/parts/:part/file', async (c) => fileResponse(await catalogs.partFile(c.env, c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')))));
+  b.put('/catalogs/:id/cycle', async (c) => {
+    const body = await parseJson(
+      c.req.raw,
+      z.object({ cycleId: id.nullable().optional(), name: text(40).nullable().optional(), startDate: day.nullable().optional(), endDate: day.nullable().optional() }).strict(),
+    );
+    return c.json(await catalogs.setCatalogCycle(c.env.DB, c.var.biz, c.req.param('id'), body));
+  });
+  b.get('/catalog-offers', async (c) => c.json(await catalogs.activeOffers(c.env.DB, c.var.biz)));
   b.get('/catalogs/:id/items', async (c) => c.json(await catalogs.listCatalogItems(c.env.DB, c.var.biz, c.req.param('id'))));
   b.post('/catalogs/:id/relink', async (c) => c.json(await catalogs.relinkCatalog(c.env.DB, c.var.biz, c.req.param('id'))));
   b.patch('/catalog-items/:id', async (c) => {

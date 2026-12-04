@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
+import { APP_VERSION } from '@familia/shared';
 import { PageHeader, Pill } from '@familia/ui';
 import { formatBRL } from '../../shared';
 import { todayBR } from '../api';
@@ -50,6 +51,7 @@ export function More() {
         <Tile to="/loja/revistas" title="Revistas" sub="PDF do ciclo lido pela IA: promoções e preços" />
         <Tile to="/loja/relatorios" title="Relatórios" sub="Por produto, marca, cliente e estoque parado" />
         <Tile to="/loja/config" title="Configurações" sub="Marcas, ciclos, reposição, tema e acesso" />
+        <Tile to="/novidades" title="Novidades" sub={`Versão ${APP_VERSION}: o que mudou em cada publicação`} />
       </div>
     </>
   );

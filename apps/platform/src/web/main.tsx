@@ -10,6 +10,7 @@ import { webModules } from './modules';
 import { Family } from './pages/Family';
 import { ForgotPassword } from './pages/ForgotPassword';
 import { Login } from './pages/Login';
+import { Releases } from './pages/Releases';
 import { Security } from './pages/Security';
 import { Signup } from './pages/Signup';
 import './styles.css';
@@ -55,6 +56,7 @@ const router = createBrowserRouter([
       ...webModules.map((m) => ({ path: m.basePath, children: m.routes })),
       { path: 'familia', element: <Family /> },
       { path: 'seguranca', element: <Security /> },
+      { path: 'novidades', element: <Releases /> },
       { path: '*', element: <Navigate to="/" replace /> },
     ],
   },

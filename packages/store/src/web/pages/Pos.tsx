@@ -2,11 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Button, Card, Empty, Field, Input, Notice, PageHeader, Pill, Select, centsToInput, cx, errorMessage, formatDate, parseBRL, whatsappLink } from '@familia/ui';
-import { KIND_LABEL, PAYMENT_LABEL, PAYMENT_METHODS, type PaymentMethod, type Product, formatBRL } from '../../shared';
+import { type CatalogOffer, KIND_LABEL, PAYMENT_LABEL, PAYMENT_METHODS, type PaymentMethod, type Product, formatBRL } from '../../shared';
 import { addDays, todayBR } from '../api';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
 import { Chips } from '../menu';
+import { OfferBadge, OfferInfo, OfferPrice, searchOffers, useOffers } from '../offers';
 
 interface CartLine {
   key: string;
@@ -16,7 +17,13 @@ interface CartLine {
   unitPriceCents: number;
   /** Estoque disponível (produto) ou quantos kits dá para montar; null = não controla. */
   available: number | null;
+  /** De onde sai: do estoque (vende agora) ou pedido à marca (vira encomenda e é cobrado na entrega). */
+  source: 'stock' | 'order';
+  brand: string | null;
+  code: string | null;
 }
+
+const SECTION = 'mt-5 mb-2 text-xs font-semibold tracking-wide text-muted uppercase';
 
 const fold = (s: string) => s.normalize('NFKD').replace(/\p{Mn}/gu, '').toLowerCase();
 
@@ -40,9 +47,12 @@ export function Pos() {
   const [dueDate, setDueDate] = useState(addDays(todayBR(), 30));
   const [newCustomer, setNewCustomer] = useState<{ name: string; phone: string } | null>(null);
   const [loose, setLoose] = useState<{ description: string; price: string } | null>(null);
-  const [done, setDone] = useState<{ id: string; totalCents: number; receipt: string; phone: string | null } | null>(null);
+  const [done, setDone] = useState<{ id: string; totalCents: number; receipt: string; phone: string | null; ordered: number; orderError: string | null } | null>(null);
 
   const sellable = (products.data ?? []).filter((p) => p.active && p.kind !== 'supply');
+  const offers = useOffers();
+  const byId = useMemo(() => new Map((products.data ?? []).map((p) => [p.id, p])), [products.data]);
+  const stockOf = (p: Product) => (p.kind === 'kit' ? (p.buildable ?? null) : p.stockQty);
   const brands = useMemo(() => [...new Set(sellable.map((p) => p.brand).filter((b): b is string => Boolean(b)))].sort(), [sellable]);
   const results = useMemo(() => {
     const q = fold(search.trim());
@@ -50,22 +60,65 @@ export function Pos() {
     if (q) list = list.filter((p) => fold(`${p.name} ${p.brand ?? ''} ${p.sku ?? ''}`).includes(q));
     // Sem busca, os mais vendidos dos últimos 30 dias aparecem primeiro.
     else list = [...list].sort((a, b) => (b.soldLast30 ?? 0) - (a.soldLast30 ?? 0));
-    return list.slice(0, 30);
+    // Primeiro o que tem no estoque; depois a revista em vigor; por fim o resto do cadastro.
+    const inStock = list.filter((p) => (stockOf(p) ?? 0) > 0).slice(0, 30);
+    const others = list.filter((p) => (stockOf(p) ?? 0) <= 0).slice(0, q ? 30 : 12);
+    return { inStock, others };
   }, [search, sellable, brand]);
+  const offerResults = useMemo(() => searchOffers(offers.all, search, { brand, limit: search.trim() ? 30 : 12 }), [offers.all, search, brand]);
 
   const add = (p: Product) =>
     setCart((c) => {
       const existing = c.find((l) => l.productId === p.id);
       if (existing) return c.map((l) => (l === existing ? { ...l, qty: l.qty + 1 } : l));
-      return [...c, { key: p.id, productId: p.id, description: p.name, qty: 1, unitPriceCents: p.priceCents ?? 0, available: p.kind === 'kit' ? (p.buildable ?? null) : p.stockQty }];
+      // Sem estoque e com marca: já entra como "pedir à marca" (dá para trocar no carrinho).
+      const avail = stockOf(p);
+      const source = avail !== null && avail <= 0 && p.kind === 'product' && p.brand ? 'order' : 'stock';
+      const offer = source === 'order' ? offers.byProduct.get(p.id) : undefined;
+      return [
+        ...c,
+        { key: p.id, productId: p.id, description: p.name, qty: 1, unitPriceCents: offer?.priceCents ?? p.priceCents ?? 0, available: avail, source, brand: p.brand, code: p.sku },
+      ];
     });
+  const addOffer = (o: CatalogOffer) =>
+    setCart((c) => {
+      const k = `o:${o.id}`;
+      const existing = c.find((l) => l.key === k);
+      if (existing) return c.map((l) => (l === existing ? { ...l, qty: l.qty + 1 } : l));
+      const p = o.productId ? byId.get(o.productId) : undefined;
+      return [
+        ...c,
+        {
+          key: k,
+          productId: o.productId,
+          description: p?.name ?? o.name,
+          qty: 1,
+          unitPriceCents: o.priceCents ?? p?.priceCents ?? 0,
+          available: p ? stockOf(p) : null,
+          source: 'order',
+          brand: o.brand,
+          code: o.code ?? p?.sku ?? null,
+        },
+      ];
+    });
+  /** Troca de onde sai o item: pedido usa o preço da revista em vigor; estoque, o preço do cadastro. */
+  const setSource = (l: CartLine, source: CartLine['source']) => {
+    const p = l.productId ? byId.get(l.productId) : undefined;
+    const offer = l.productId ? offers.byProduct.get(l.productId) : undefined;
+    const price = source === 'order' ? (offer?.priceCents ?? l.unitPriceCents) : (p?.priceCents ?? l.unitPriceCents);
+    update(l.key, { source, unitPriceCents: price });
+  };
   const removeOne = (productId: string) =>
     setCart((c) => c.flatMap((l) => (l.productId !== productId ? [l] : l.qty > 1 ? [{ ...l, qty: l.qty - 1 }] : [])));
   const inCart = (productId: string) => cart.find((l) => l.productId === productId)?.qty ?? 0;
+  const offerInCart = (o: CatalogOffer) => cart.find((l) => l.key === `o:${o.id}`)?.qty ?? 0;
   const count = cart.reduce((a, l) => a + l.qty, 0);
   const update = (k: string, patch: Partial<CartLine>) => setCart((c) => c.map((l) => (l.key === k ? { ...l, ...patch } : l)));
 
-  const subtotal = cart.reduce((a, l) => a + l.qty * l.unitPriceCents, 0);
+  const stockLines = cart.filter((l) => l.source === 'stock');
+  const orderLines = cart.filter((l) => l.source === 'order');
+  const orderTotal = orderLines.reduce((a, l) => a + l.qty * l.unitPriceCents, 0);
+  const subtotal = stockLines.reduce((a, l) => a + l.qty * l.unitPriceCents, 0);
   const discountCents = Math.min(parseBRL(discount) ?? 0, subtotal);
   const total = subtotal - discountCents;
   const customer = customers.data?.find((c) => c.id === customerId) ?? null;
@@ -79,30 +132,59 @@ export function Pos() {
     },
   });
 
+  // Do estoque: venda (paga ou fiado). Pedir à marca: encomenda da cliente em Pedidos, cobrada na entrega.
   const finish = useMutation({
-    mutationFn: () =>
-      api.createSale({
-        date,
-        customerId: customerId || null,
-        items: cart.map((l) => ({ productId: l.productId, description: l.productId ? null : l.description, qty: l.qty, unitPriceCents: l.unitPriceCents })),
-        discountCents,
-        paymentMethod: method,
-        dueDate: method === 'fiado' ? dueDate : null,
-      }),
-    onSuccess: (r) => {
-      const lines = cart.map((l) => `${l.qty}x ${l.description} — ${formatBRL(l.qty * l.unitPriceCents)}`);
+    mutationFn: async () => {
+      const sale = stockLines.length
+        ? await api.createSale({
+            date,
+            customerId: customerId || null,
+            items: stockLines.map((l) => ({ productId: l.productId, description: l.productId ? null : l.description, qty: l.qty, unitPriceCents: l.unitPriceCents })),
+            discountCents,
+            paymentMethod: method,
+            dueDate: method === 'fiado' ? dueDate : null,
+          })
+        : null;
+      let orderError: unknown = null;
+      if (orderLines.length) {
+        try {
+          await api.createOrder({
+            customerId: customerId || null,
+            items: orderLines.map((l) => ({ productId: l.productId, brand: l.brand, code: l.code, description: l.description, qty: l.qty, unitPriceCents: l.unitPriceCents })),
+          });
+        } catch (e) {
+          // Sem venda, o erro aparece direto; com venda já gravada, a encomenda fica no carrinho para tentar de novo.
+          if (!sale) throw e;
+          orderError = e;
+        }
+      }
+      return { sale, orderError };
+    },
+    onSuccess: ({ sale, orderError }) => {
+      const line = (l: CartLine) => `${l.qty}x ${l.description} — ${formatBRL(l.qty * l.unitPriceCents)}`;
+      const ordered = orderError ? [] : orderLines;
       const receipt = [
         `*${business.name}*`,
         `Data: ${formatDate(date)}`,
-        ...lines,
+        ...stockLines.map(line),
         discountCents ? `Desconto: −${formatBRL(discountCents)}` : null,
-        `*Total: ${formatBRL(r.totalCents)}*`,
-        `Pagamento: ${PAYMENT_LABEL[method]}${method === 'fiado' ? ` — combinado para ${formatDate(dueDate)}` : ''}`,
+        sale ? `*Total: ${formatBRL(sale.totalCents)}*` : null,
+        sale ? `Pagamento: ${PAYMENT_LABEL[method]}${method === 'fiado' ? ` — combinado para ${formatDate(dueDate)}` : ''}` : null,
+        ordered.length ? `${sale ? '\n' : ''}*Encomenda (chega depois):*` : null,
+        ...ordered.map(line),
+        ordered.length ? `Total da encomenda: ${formatBRL(ordered.reduce((a, l) => a + l.qty * l.unitPriceCents, 0))} (paga na entrega)` : null,
         'Obrigada pela preferência! 🎁',
       ]
         .filter(Boolean)
         .join('\n');
-      setDone({ id: r.id, totalCents: r.totalCents, receipt, phone: customer?.phone ?? null });
+      setDone({ id: sale?.id ?? '', totalCents: sale?.totalCents ?? 0, receipt, phone: customer?.phone ?? null, ordered: ordered.length, orderError: orderError ? errorMessage(orderError) : null });
+      if (orderError) {
+        setCart(orderLines);
+        setDiscount('');
+        setSheet(false);
+        qc.invalidateQueries({ queryKey: key });
+        return;
+      }
       setCart([]);
       setDiscount('');
       setCustomerId('');
@@ -113,6 +195,46 @@ export function Pos() {
     },
   });
 
+  const productCard = (p: Product) => {
+      const avail = p.kind === 'kit' ? (p.buildable ?? null) : p.stockQty;
+      const qty = inCart(p.id);
+      return (
+        <li key={p.id} className={cx('flex items-stretch overflow-hidden rounded-xl border transition', qty ? 'border-accent bg-accent-soft/40' : 'border-line bg-card hover:border-accent')}>
+          <button onClick={() => add(p)} className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2.5 text-left text-sm" aria-label={`Adicionar ${p.name}`}>
+            <span className="flex min-w-0 items-center gap-2.5">
+              <BrandDot brand={p.brand} />
+              <span className="min-w-0">
+                <span className="block truncate font-medium text-ink">{p.name}</span>
+                <span className={cx('text-xs', avail !== null && avail <= 0 ? 'text-warn' : 'text-muted')}>
+                  {p.kind === 'kit' ? KIND_LABEL.kit : (p.brand ?? 'Sem marca')}
+                  {avail !== null && <> · {p.kind === 'kit' ? `dá p/ montar ${avail}` : `estoque ${avail}`}</>}
+                </span>
+                <OfferBadge o={offers.byProduct.get(p.id)} />
+              </span>
+            </span>
+            <span className="font-semibold whitespace-nowrap text-ink tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</span>
+          </button>
+          {qty > 0 ? (
+            <span className="flex items-center bg-accent text-accent-ink">
+              <button type="button" onClick={() => removeOne(p.id)} aria-label={`Tirar um ${p.name}`} className="h-full w-9 text-lg">
+                −
+              </button>
+              <span className="min-w-5 text-center text-sm font-bold tabular-nums" aria-label={`${qty} na venda`}>
+                {qty}
+              </span>
+              <button type="button" onClick={() => add(p)} aria-label={`Pôr mais um ${p.name}`} className="h-full w-9 text-lg">
+                +
+              </button>
+            </span>
+          ) : (
+            <span aria-hidden className="flex w-11 items-center justify-center text-xl font-semibold text-accent">
+              +
+            </span>
+          )}
+        </li>
+      );
+  };
+
   if (!canWrite) return <Notice tone="info">Você só tem acesso de visualização nesta loja.</Notice>;
 
   return (
@@ -120,7 +242,13 @@ export function Pos() {
       <PageHeader eyebrow={business.name} title="Nova venda" description="Toque nos produtos, depois em “Cobrar”. Fiado fica em “A receber”." />
       {done && (
         <Notice tone="success" onClose={() => setDone(null)}>
-          <b>Venda de {formatBRL(done.totalCents)} registrada.</b> O estoque já foi baixado.
+          {done.id && (
+            <>
+              <b>Venda de {formatBRL(done.totalCents)} registrada.</b> O estoque já foi baixado.{' '}
+            </>
+          )}
+          {done.ordered > 0 && <b>{done.ordered} item(ns) encomendado(s): estão em Pedidos, a pedir, e são cobrados na entrega.</b>}
+          {done.orderError && <span className="block text-danger">A encomenda não foi salva ({done.orderError}). Ela ficou no carrinho: tente de novo.</span>}
           <span className="mt-2 flex flex-wrap gap-2">
             {whatsappLink(done.phone, done.receipt) && (
               <a className="rounded-lg bg-positive px-3 py-1.5 text-xs font-semibold text-page" href={whatsappLink(done.phone, done.receipt)!} target="_blank" rel="noreferrer">
@@ -136,7 +264,7 @@ export function Pos() {
       {finish.isError && <Notice tone="error">{errorMessage(finish.error)}</Notice>}
 
       <div className="grid gap-5 xl:grid-cols-[1fr_28rem]">
-        <Card title="Produtos e kits" actions={<Button size="sm" variant="outline" onClick={() => setLoose({ description: '', price: '' })}>+ Item avulso</Button>}>
+        <Card title="Estoque e revista" actions={<Button size="sm" variant="outline" onClick={() => setLoose({ description: '', price: '' })}>+ Item avulso</Button>}>
           <Input type="search" className="min-h-11 w-full" placeholder="Buscar por nome, marca ou código…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar produto" />
           {brands.length > 1 && (
             <div className="mt-3">
@@ -159,7 +287,7 @@ export function Pos() {
               />
             </div>
           )}
-          {!search && <p className="mt-3 text-xs text-muted">Os mais vendidos dos últimos 30 dias aparecem primeiro.</p>}
+          {!search && <p className="mt-3 text-xs text-muted">Primeiro o que tem no estoque (os mais vendidos antes), depois as promoções da revista em vigor.</p>}
           {loose && (
             <form
               className="mt-3 flex flex-wrap items-end gap-2 rounded-lg border border-line p-3"
@@ -167,7 +295,7 @@ export function Pos() {
                 e.preventDefault();
                 const price = parseBRL(loose.price);
                 if (!loose.description.trim() || price === null) return;
-                setCart((c) => [...c, { key: crypto.randomUUID(), productId: null, description: loose.description.trim(), qty: 1, unitPriceCents: price, available: null }]);
+                setCart((c) => [...c, { key: crypto.randomUUID(), productId: null, description: loose.description.trim(), qty: 1, unitPriceCents: price, available: null, source: 'stock', brand: null, code: null }]);
                 setLoose(null);
               }}
             >
@@ -187,48 +315,37 @@ export function Pos() {
               </Button>
             </form>
           )}
-          <ul className="mt-4 grid gap-2 sm:grid-cols-2">
-            {results.map((p) => {
-              const avail = p.kind === 'kit' ? (p.buildable ?? null) : p.stockQty;
-              const qty = inCart(p.id);
+          {results.inStock.length > 0 && <p className={SECTION}>No estoque</p>}
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {results.inStock.map((p) => productCard(p))}
+          </ul>
+          {offerResults.length > 0 && <p className={SECTION}>{search.trim() ? 'Na revista em vigor' : 'Promoções da revista em vigor'} · pedir à marca</p>}
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {offerResults.map((o) => {
+              const qty = offerInCart(o);
+              const p = o.productId ? byId.get(o.productId) : undefined;
               return (
-                <li key={p.id} className={cx('flex items-stretch overflow-hidden rounded-xl border transition', qty ? 'border-accent bg-accent-soft/40' : 'border-line bg-card hover:border-accent')}>
-                  <button onClick={() => add(p)} className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2.5 text-left text-sm" aria-label={`Adicionar ${p.name}`}>
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <BrandDot brand={p.brand} />
-                      <span className="min-w-0">
-                        <span className="block truncate font-medium text-ink">{p.name}</span>
-                        <span className={cx('text-xs', avail !== null && avail <= 0 ? 'text-warn' : 'text-muted')}>
-                          {p.kind === 'kit' ? KIND_LABEL.kit : (p.brand ?? 'Sem marca')}
-                          {avail !== null && <> · {p.kind === 'kit' ? `dá p/ montar ${avail}` : `estoque ${avail}`}</>}
-                        </span>
-                      </span>
-                    </span>
-                    <span className="font-semibold whitespace-nowrap text-ink tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</span>
+                <li key={o.id} className={cx('flex items-stretch overflow-hidden rounded-xl border transition', qty ? 'border-accent bg-accent-soft/40' : 'border-line bg-card hover:border-accent')}>
+                  <button onClick={() => addOffer(o)} className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2.5 text-left text-sm" aria-label={`Pedir ${o.name}`}>
+                    <OfferInfo o={o} stock={p ? stockOf(p) : null} />
+                    <OfferPrice o={o} />
                   </button>
-                  {qty > 0 ? (
-                    <span className="flex items-center bg-accent text-accent-ink">
-                      <button type="button" onClick={() => removeOne(p.id)} aria-label={`Tirar um ${p.name}`} className="h-full w-9 text-lg">
-                        −
-                      </button>
-                      <span className="min-w-5 text-center text-sm font-bold tabular-nums" aria-label={`${qty} na venda`}>
-                        {qty}
-                      </span>
-                      <button type="button" onClick={() => add(p)} aria-label={`Pôr mais um ${p.name}`} className="h-full w-9 text-lg">
-                        +
-                      </button>
-                    </span>
-                  ) : (
-                    <span aria-hidden className="flex w-11 items-center justify-center text-xl font-semibold text-accent">
-                      +
-                    </span>
-                  )}
+                  <span aria-hidden className="flex w-11 items-center justify-center text-sm font-bold text-accent">
+                    {qty > 0 ? qty : '+'}
+                  </span>
                 </li>
               );
             })}
           </ul>
-          {!results.length && <Empty>{sellable.length ? 'Nada encontrado.' : 'Cadastre produtos em “Produtos e kits”, ou use “Item avulso”.'}</Empty>}
+          {results.others.length > 0 && <p className={SECTION}>{search.trim() ? 'Sem estoque no momento' : 'Outros do cadastro'}</p>}
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {results.others.map((p) => productCard(p))}
+          </ul>
+          {!results.inStock.length && !results.others.length && !offerResults.length && (
+            <Empty>{sellable.length || offers.all.length ? 'Nada encontrado.' : 'Cadastre produtos em “Produtos e kits”, ou use “Item avulso”.'}</Empty>
+          )}
         </Card>
+
 
         {/* Celular: folha que sobe da barra "Cobrar". Computador (xl): coluna fixa ao lado dos produtos. */}
         <div className={cx(sheet ? 'fixed inset-0 z-50 flex flex-col justify-end xl:static xl:z-auto xl:block' : 'hidden xl:block')}>
@@ -252,7 +369,7 @@ export function Pos() {
           {cart.length ? (
             <ul className="mb-4 grid gap-2">
               {cart.map((l) => {
-                const short = l.available !== null && l.qty > l.available;
+                const short = l.source === 'stock' && l.available !== null && l.qty > l.available;
                 return (
                   <li key={l.key} className="rounded-lg border border-line px-3 py-2">
                     <div className="flex items-start justify-between gap-2 text-sm">
@@ -273,6 +390,27 @@ export function Pos() {
                       />
                       <span className="ml-auto font-semibold text-ink tabular-nums">{formatBRL(l.qty * l.unitPriceCents)}</span>
                     </div>
+                    {(l.productId || l.source === 'order') && (
+                      <div className="mt-2 flex gap-1" role="radiogroup" aria-label={`De onde sai ${l.description}`}>
+                        {(['stock', 'order'] as const).map((src) => (
+                          <button
+                            key={src}
+                            type="button"
+                            role="radio"
+                            aria-checked={l.source === src}
+                            disabled={src === 'stock' && !l.productId}
+                            onClick={() => setSource(l, src)}
+                            className={cx(
+                              'rounded-md border px-2.5 py-1 text-xs font-medium disabled:opacity-40',
+                              l.source === src ? 'border-accent bg-accent-soft text-accent' : 'border-line-strong text-ink-2 hover:text-ink',
+                            )}
+                          >
+                            {src === 'stock' ? `Do estoque${l.available !== null ? ` (${l.available})` : ''}` : 'Pedir à marca'}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {l.source === 'order' && <p className="mt-1 text-xs text-muted">Vira encomenda em Pedidos; cobra na entrega.</p>}
                     {short && <p className="mt-1 text-xs text-warn">! Estoque registrado: {l.available}. A venda baixa mesmo assim — confira o estoque.</p>}
                   </li>
                 );
@@ -325,6 +463,7 @@ export function Pos() {
               )}
             </Field>
 
+            {stockLines.length > 0 && (
             <div>
               <span className="mb-1.5 block text-sm font-medium text-ink-2">Pagamento</span>
               <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Forma de pagamento">
@@ -341,7 +480,8 @@ export function Pos() {
                 ))}
               </div>
             </div>
-            {method === 'fiado' && (
+            )}
+            {stockLines.length > 0 && method === 'fiado' && (
               <Field label="Pagamento combinado para" hint={!customerId ? 'Escolha o cliente: fiado precisa de cliente.' : undefined}>
                 <Input type="date" value={dueDate} min={date} onChange={(e) => setDueDate(e.target.value)} />
               </Field>
@@ -359,12 +499,23 @@ export function Pos() {
                 </div>
               )}
               <div className="flex items-baseline justify-between">
-                <span className="text-ink">Total</span>
+                <span className="text-ink">{orderLines.length ? 'Agora (do estoque)' : 'Total'}</span>
                 <span className="text-2xl font-bold text-ink tabular-nums">{formatBRL(total)}</span>
               </div>
+              {orderLines.length > 0 && (
+                <div className="flex justify-between text-ink-2">
+                  <span>Encomenda (cobra na entrega)</span>
+                  <span className="tabular-nums">{formatBRL(orderTotal)}</span>
+                </div>
+              )}
             </div>
-            <Button onClick={() => finish.mutate()} loading={finish.isPending} disabled={!cart.length || (method === 'fiado' && !customerId)}>
-              Finalizar venda{method === 'fiado' ? ' (fiado)' : ''}
+            {orderLines.length > 0 && !customerId && <p className="text-xs text-warn">Escolha a cliente: a encomenda é para ela.</p>}
+            <Button
+              onClick={() => finish.mutate()}
+              loading={finish.isPending}
+              disabled={!cart.length || (stockLines.length > 0 && method === 'fiado' && !customerId) || (orderLines.length > 0 && !customerId)}
+            >
+              {stockLines.length ? `Finalizar venda${method === 'fiado' ? ' (fiado)' : ''}${orderLines.length ? ' e encomenda' : ''}` : 'Salvar encomenda'}
             </Button>
             {method === 'fiado' && customer && <Pill tone="warn">{customer.name} ficará devendo {formatBRL(total + customer.balanceCents)} no total</Pill>}
           </div>
@@ -385,7 +536,7 @@ export function Pos() {
               <span className="text-sm font-medium">
                 {count} {count === 1 ? 'item' : 'itens'}
               </span>
-              <span className="text-base font-bold">Cobrar {formatBRL(total)}</span>
+              <span className="text-base font-bold">{stockLines.length ? `Cobrar ${formatBRL(total)}` : 'Ver encomenda'}</span>
             </button>
           ) : (
             <p className="flex min-h-14 items-center justify-center text-sm text-muted">Toque num produto para pôr na venda</p>

@@ -150,6 +150,51 @@ describe('catálogo', () => {
 });
 
 describe('revista do ciclo', () => {
+  it('lê o ciclo na capa, liga a revista ao ciclo e mostra os itens em vigor na venda', async () => {
+    const kaiak = (await post(`${base()}/products`, { kind: 'product', name: 'Kaiak Masculino', brand: 'Natura', sku: '171117', priceCents: 12000, stockQty: 1 })).id;
+    const cat = await post(`${base()}/catalogs`, { brand: 'Natura', title: 'Natura 18', fileName: 'r.pdf', pages: 4 });
+    const cover = `%PDF-1.4 teste\n${JSON.stringify({
+      items: [item({ page: 2, code: '171117', name: 'Kaiak Colônia', price: 99.9, regular_price: 129.9, is_promo: true }), item({ page: 3, name: 'Ekos Castanha', price: 39.9 })],
+      cycle: { name: 'Ciclo 18/2026', start: daysAgo(2), end: daysAgo(-18) },
+    })}`;
+    expect(await json(await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, cover, 'application/pdf'))).toMatchObject({ status: 'done', items: 2 });
+    const [c] = (await get(`${base()}/catalogs`)) as { cycleName: string; cycleStart: string; cycleEnd: string; cycleSuggestion: unknown }[];
+    expect(c).toMatchObject({ cycleName: 'Ciclo 18/2026', cycleStart: daysAgo(2), cycleEnd: daysAgo(-18), cycleSuggestion: null });
+    expect(((await get(`${base()}/cycles`)) as { name: string }[]).map((y) => y.name)).toEqual(['Ciclo 18/2026']);
+
+    // Itens da revista em vigor: a promoção primeiro, ligada ao produto.
+    const offers = (await get(`${base()}/catalog-offers`)) as { name: string; productId: string | null; priceCents: number; cycleName: string; isPromo: boolean }[];
+    expect(offers.map((o) => o.name)).toEqual(['Kaiak Colônia', 'Ekos Castanha']);
+    expect(offers[0]).toMatchObject({ productId: kaiak, priceCents: 9990, cycleName: 'Ciclo 18/2026', isPromo: true });
+
+    // A mesma capa lida de novo não cria outro ciclo.
+    await post(`${base()}/catalogs/${cat.id}/parts/1/read`);
+    expect((await get(`${base()}/cycles`)) as unknown[]).toHaveLength(1);
+  });
+
+  it('sem validade na capa: sugere pela duração de sempre da marca e liga quando a dona informa', async () => {
+    const natura = ((await get(`${base()}/brands`)) as { id: string; name: string }[]).find((b) => b.name === 'Natura')!;
+    // Dois ciclos de 20 dias: a marca passa a "durar" 20 dias.
+    await post(`${base()}/cycles`, { brandId: natura.id, name: 'Ciclo 15', startDate: daysAgo(60), endDate: daysAgo(41) });
+    await post(`${base()}/cycles`, { brandId: natura.id, name: 'Ciclo 16', startDate: daysAgo(40), endDate: daysAgo(21) });
+    expect(((await get(`${base()}/brands`)) as { name: string; learnedCycleDays: number | null }[]).find((b) => b.name === 'Natura')!.learnedCycleDays).toBe(20);
+
+    const cat = await post(`${base()}/catalogs`, { brand: 'Natura', title: 'Natura sem data', fileName: 'r.pdf', pages: 2 });
+    await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, fakePdf([item({ name: 'Luna Radiante', price: 150 })]), 'application/pdf');
+    let [c] = (await get(`${base()}/catalogs`)) as { cycleEnd: string | null; cycleSuggestion: { name: string; startDate: string; endDate: string; days: number } }[];
+    expect(c!.cycleEnd).toBeNull();
+    expect(c!.cycleSuggestion).toMatchObject({ name: 'Ciclo 17', startDate: today, endDate: daysAgo(-19), days: 20 });
+    expect(await get(`${base()}/catalog-offers`)).toEqual([]);
+
+    expect((await api(`${base()}/catalogs/${cat.id}/cycle`, { method: 'PUT', session: lari, body: {} })).status).toBe(400);
+    await call('PUT', `${base()}/catalogs/${cat.id}/cycle`, { name: 'Ciclo 17', endDate: daysAgo(-10) });
+    [c] = (await get(`${base()}/catalogs`)) as { cycleEnd: string | null; cycleSuggestion: unknown }[];
+    expect(c).toMatchObject({ cycleEnd: daysAgo(-10), cycleSuggestion: null });
+    expect(((await get(`${base()}/catalog-offers`)) as { name: string }[]).map((o) => o.name)).toEqual(['Luna Radiante']);
+    // Sugestão do próximo ciclo usa a duração aprendida.
+    expect(await get(`${base()}/cycles/suggest?brandId=${natura.id}`)).toMatchObject({ name: 'Ciclo 18', startDate: daysAgo(-11) });
+  });
+
   it('lê as partes, liga aos produtos, cadastra, aplica preço e mostra a promoção no produto', async () => {
     const kaiak = (await post(`${base()}/products`, { kind: 'product', name: 'Kaiak Masculino', brand: 'Natura', sku: '171117', priceCents: 12000 })).id;
     const essencial = (await post(`${base()}/products`, { kind: 'product', name: 'Essencial Feminino', brand: 'Natura' })).id;

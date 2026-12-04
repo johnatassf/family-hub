@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { type Me, type PublicConfig, isManager } from '@familia/shared';
+import { APP_VERSION, type Me, type PublicConfig, isManager } from '@familia/shared';
 import { hasVerifiedTotp } from './auth';
 import { flag } from './env';
 import {
@@ -30,6 +30,7 @@ export function coreRoutes() {
   api.get('/public-config', (c) =>
     c.json<PublicConfig>({
       appName: c.env.APP_NAME ?? 'Família',
+      version: APP_VERSION,
       turnstileSiteKey: c.env.TURNSTILE_SITE_KEY && c.env.TURNSTILE_SECRET_KEY ? c.env.TURNSTILE_SITE_KEY : null,
       googleEnabled: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
       openSignup: flag(c.env.ALLOW_OPEN_SIGNUP),
