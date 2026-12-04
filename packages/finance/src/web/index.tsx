@@ -1,4 +1,4 @@
-import type { WebModule } from '@familia/ui';
+import { ArrowLeftRight, CalendarClock, ChartPie, CreditCard, LayoutDashboard, ListChecks, Plug, Repeat, Target, type WebModule } from '@familia/ui';
 
 /** Páginas carregadas sob demanda: o login não baixa a biblioteca de gráficos. */
 export const financeWebModule: WebModule = {
@@ -6,15 +6,15 @@ export const financeWebModule: WebModule = {
   title: 'Finanças da família',
   basePath: 'financeiro',
   nav: [
-    { to: '', label: 'Visão geral', icon: '▦' },
-    { to: 'planejamento', label: 'Planejamento', icon: '◔' },
-    { to: 'fixos', label: 'Gastos fixos', icon: '↻' },
-    { to: 'parcelas', label: 'Parcelas', icon: '▤' },
-    { to: 'metas', label: 'Metas', icon: '◎' },
-    { to: 'transacoes', label: 'Transações', icon: '≡' },
-    { to: 'revisar', label: 'Revisar', icon: '◇' },
-    { to: 'contas', label: 'Contas e cartões', icon: '▭' },
-    { to: 'conexoes', label: 'Conexões', icon: '⚭' },
+    { to: '', label: 'Visão geral', icon: <LayoutDashboard /> },
+    { to: 'planejamento', label: 'Planejamento', icon: <ChartPie /> },
+    { to: 'fixos', label: 'Gastos fixos', icon: <Repeat /> },
+    { to: 'parcelas', label: 'Parcelas', icon: <CalendarClock /> },
+    { to: 'metas', label: 'Metas', icon: <Target /> },
+    { to: 'transacoes', label: 'Transações', icon: <ArrowLeftRight /> },
+    { to: 'revisar', label: 'Revisar', icon: <ListChecks /> },
+    { to: 'contas', label: 'Contas e cartões', icon: <CreditCard /> },
+    { to: 'conexoes', label: 'Conexões', icon: <Plug /> },
   ],
   routes: [
     { index: true, lazy: async () => ({ Component: (await import('./pages/Overview')).Overview }) },

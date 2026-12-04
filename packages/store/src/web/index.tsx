@@ -1,5 +1,5 @@
 import { Navigate } from 'react-router';
-import type { WebModule } from '@familia/ui';
+import { BookOpen, ChartColumn, FileText, HandCoins, House, Package, Receipt, Settings, ShoppingBag, ShoppingCart, Users, type WebModule } from '@familia/ui';
 import { useStoreWorkspaces } from './active';
 import { NewBusiness, StoreGate } from './context';
 import { StoreFrame } from './frame';
@@ -14,17 +14,17 @@ export const storeWebModule: WebModule = {
   title: 'Loja',
   basePath: 'loja',
   nav: [
-    { to: '', label: 'Início', icon: '⌂' },
-    { to: 'clientes', label: 'Clientes', icon: '☺' },
-    { to: 'vender', label: 'Nova venda', icon: '＋' },
-    { to: 'pedidos', label: 'Pedidos', icon: '☰' },
-    { to: 'vendas', label: 'Vendas', icon: '≡' },
-    { to: 'receber', label: 'A receber (fiado)', icon: '⇣' },
-    { to: 'produtos', label: 'Produtos e kits', icon: '⬚' },
-    { to: 'revistas', label: 'Revistas', icon: '▤' },
-    { to: 'relatorios', label: 'Relatórios', icon: '▦' },
-    { to: 'boletos', label: 'Boletos', icon: '⇡' },
-    { to: 'config', label: 'Configurações', icon: '⚙' },
+    { to: '', label: 'Início', icon: <House /> },
+    { to: 'clientes', label: 'Clientes', icon: <Users /> },
+    { to: 'vender', label: 'Nova venda', icon: <ShoppingCart /> },
+    { to: 'pedidos', label: 'Pedidos', icon: <ShoppingBag /> },
+    { to: 'vendas', label: 'Vendas', icon: <Receipt /> },
+    { to: 'receber', label: 'A receber (fiado)', icon: <HandCoins /> },
+    { to: 'produtos', label: 'Produtos e kits', icon: <Package /> },
+    { to: 'revistas', label: 'Revistas', icon: <BookOpen /> },
+    { to: 'relatorios', label: 'Relatórios', icon: <ChartColumn /> },
+    { to: 'boletos', label: 'Boletos', icon: <FileText /> },
+    { to: 'config', label: 'Configurações', icon: <Settings /> },
   ],
   // Cada loja da pessoa é um ambiente no seletor do menu (Pessoal | Loja A | Loja B | + nova).
   useWorkspaces: useStoreWorkspaces,
