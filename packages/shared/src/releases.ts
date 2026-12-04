@@ -13,6 +13,22 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '1.3',
+    date: '2026-12-04',
+    title: 'Telas mais enxutas e conversa do WhatsApp na ficha da cliente',
+    items: [
+      'Loja · Todas as telas: topo compacto, com o título, o resumo e o botão principal numa linha só, e os filtros num bloco único (busca, período e situação). No celular o título não se repete e a ação principal fica no ➕.',
+      'Loja · Período: o botão de período tem atalhos (este mês, mês passado, últimos 90 dias, ciclos de cada marca) e “de tal data a tal data”.',
+      'Loja · Vendas: abre no que está em aberto, de qualquer época, com quanto está vencido e o que vence em 7 dias. Os chips mostram todas, pagas ou canceladas, de qualquer período.',
+      'Loja · A receber: uma linha por cliente com quanto falta; clique para ver as vendas dela, receber e cobrar no WhatsApp.',
+      'Loja · Início: “Para hoje” junta as pendências do mesmo tipo (por exemplo, “8 boletos para pagar”) e abre a lista num clique. “Para hoje” e “Vendas por marca” rolam por dentro, sem empurrar o resto da tela.',
+      'Loja · Cliente: no pedido, na venda e ao editar a venda, é só digitar o nome ou o telefone para achar a cliente.',
+      'Loja · Nova venda e Novo pedido: a janela e a lista de produtos têm tamanho fixo; só a lista rola enquanto você busca. As abas não mostram mais a barrinha de rolagem.',
+      'Loja · Clientes: nova aba WhatsApp na ficha, com a conversa da cliente e envio de mensagens pelo conector instalado no computador da loja (Configurações → WhatsApp). Só as conversas de clientes cadastradas saem do computador.',
+      'Loja · Clientes: “Registrar pedido” lê as mensagens escolhidas da conversa e monta o pedido para você conferir antes de salvar.',
+    ],
+  },
+  {
     version: '1.2',
     date: '2026-12-04',
     title: 'Editar venda e menu com visual novo',
