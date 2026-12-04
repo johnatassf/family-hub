@@ -485,7 +485,7 @@ function AppShell({ me, household, onLogout }: { me: Me; household: HouseholdSum
           <Sidebar {...sidebarProps} onClose={() => setMenuOpen(false)} />
         </aside>
 
-        <main className="min-w-0 px-4 py-6 sm:px-8 lg:ml-64 lg:py-10">
+        <main className="min-w-0 px-4 py-4 sm:px-8 lg:ml-64 lg:py-7">
           <div className="mx-auto max-w-[1500px]">
             <InstallBanner className="mb-6" />
             <Outlet />

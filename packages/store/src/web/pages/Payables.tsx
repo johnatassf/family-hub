@@ -4,14 +4,17 @@ import { useSearchParams } from 'react-router';
 import {
   Button,
   Card,
+  ChevronDown,
   Empty,
   Field,
+  FilterBar,
   Input,
   Loading,
   Notice,
   PageHeader,
   Pill,
-  Segmented,
+  Plus,
+  SearchField,
   Select,
   SortTh,
   StatTile,
@@ -31,7 +34,8 @@ import { useBrands } from '../brands';
 import { addDays, todayBR } from '../api';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
-import { type MenuAction, RowMenu } from '../menu';
+import { DueTag } from '../due';
+import { Chips, type MenuAction, RowMenu } from '../menu';
 import { Modal } from '../modal';
 
 function NewPayable({ onDone }: { onDone: () => void }) {
@@ -169,6 +173,8 @@ function PayModal({ payable, onDone }: { payable: Payable; onDone: () => void })
   );
 }
 
+type Filter = 'open' | 'late' | 'paid' | 'shared';
+
 function StatusPill({ p, today }: { p: Payable; today: string }) {
   if (p.status === 'paid') return <Pill tone="accent">✓ Pago{p.paidCents !== null && p.paidCents !== p.amountCents ? ` ${formatBRL(p.paidCents)}` : ''}</Pill>;
   if (p.dueDate < today) return <Pill tone="danger">✕ Vencido</Pill>;
@@ -176,10 +182,11 @@ function StatusPill({ p, today }: { p: Payable; today: string }) {
 }
 
 export function Payables() {
-  const { api, key, canWrite, business } = useBiz();
+  const { api, key, canWrite } = useBiz();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const [filter, setFilter] = useState<'open' | 'paid' | 'shared'>('open');
+  const [filter, setFilter] = useState<Filter>('open');
+  const [expanded, setExpanded] = useState<string | null>(null);
   const creating = params.get('novo') === '1' && canWrite;
   const setCreating = (on: boolean) => setParams((p) => (on ? p.set('novo', '1') : p.delete('novo'), p), { replace: true });
   const [paying, setPaying] = useState<Payable | null>(null);
@@ -190,8 +197,11 @@ export function Payables() {
   const in30 = addDays(today, 30);
   const rows = all.data ?? [];
   const open = rows.filter((p) => p.status === 'open');
+  const late = open.filter((p) => p.dueDate < today);
+  const openTotal = open.reduce((a, p) => a + p.amountCents, 0);
   const [search, setSearch] = useState('');
-  const byTab = filter === 'shared' ? rows.filter((p) => p.shared) : rows.filter((p) => p.status === filter);
+  const inTab = (f: Filter) => (f === 'shared' ? rows.filter((p) => p.shared) : f === 'late' ? late : rows.filter((p) => p.status === f));
+  const byTab = inTab(filter);
   const { sorted: list, sort, setSort } = useSort<Payable, 'due' | 'supplier' | 'amount' | 'status' | 'notes'>(
     byTab.filter((p) => matchesSearch(search, p.supplier, p.notes)),
     {
@@ -217,41 +227,50 @@ export function Payables() {
   return (
     <>
       <PageHeader
-        eyebrow={business.name}
         title="Boletos e contas"
-        description="Boletos dos pedidos às marcas e outras contas da loja. Marque os que são compartilhados."
-        actions={canWrite && <Button onClick={() => setCreating(true)}>+ Boleto</Button>}
+        description={all.data ? (open.length ? `${open.length} em aberto · ${formatBRL(openTotal)}${late.length ? ` · ${late.length} vencido(s)` : ''}` : 'Nenhum boleto em aberto') : undefined}
+        actions={
+          canWrite && (
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-ink hover:brightness-110"
+            >
+              <Plus aria-hidden className="size-4" strokeWidth={2.4} />
+              Novo boleto
+            </button>
+          )
+        }
       />
       {(all.isError || reopen.isError || del.isError) && <Notice tone="error">{errorMessage(all.error ?? reopen.error ?? del.error)}</Notice>}
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <StatTile label="Em aberto" value={formatBRL(open.reduce((a, p) => a + p.amountCents, 0))} sub={`${open.length} boleto(s)`} />
+      <div className="mb-4 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <StatTile label="Em aberto" value={formatBRL(openTotal)} sub={`${open.length} boleto(s)`} />
         <StatTile label="Próximos 30 dias" value={formatBRL(open.filter((p) => p.dueDate >= today && p.dueDate <= in30).reduce((a, p) => a + p.amountCents, 0))} />
-        <StatTile
-          label="Vencidos"
-          value={formatBRL(open.filter((p) => p.dueDate < today).reduce((a, p) => a + p.amountCents, 0))}
-          sub={<span className={open.some((p) => p.dueDate < today) ? 'text-danger' : ''}>{open.filter((p) => p.dueDate < today).length} boleto(s)</span>}
-        />
+        <StatTile label="Vencidos" tone={late.length ? 'danger' : undefined} value={formatBRL(late.reduce((a, p) => a + p.amountCents, 0))} sub={`${late.length} boleto(s)`} />
         <StatTile label="Compartilhados em aberto" value={formatBRL(open.filter((p) => p.shared).reduce((a, p) => a + p.amountCents, 0))} />
       </div>
       {creating && <NewPayable onDone={() => setCreating(false)} />}
       {paying && <PayModal payable={paying} onDone={() => setPaying(null)} />}
 
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <Segmented
-          label="Filtro"
-          value={filter}
-          onChange={(v) => {
-            setFilter(v);
-            setSort({ key: 'due', dir: v === 'paid' ? 'desc' : 'asc' });
-          }}
-          options={[
-            { value: 'open', label: 'Em aberto' },
-            { value: 'paid', label: 'Pagos' },
-            { value: 'shared', label: 'Compartilhados' },
-          ]}
-        />
-        <Input type="search" className="w-full sm:w-64" placeholder="Buscar fornecedor…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar boleto" />
-      </div>
+      <FilterBar
+        search={<SearchField value={search} onChange={setSearch} placeholder="Fornecedor ou observação" label="Buscar boleto" />}
+        chips={
+          <Chips<Filter>
+            label="Situação"
+            value={filter}
+            onChange={(v) => {
+              setFilter(v);
+              setSort({ key: 'due', dir: v === 'paid' ? 'desc' : 'asc' });
+            }}
+            options={[
+              { value: 'open', label: 'Em aberto', count: open.length },
+              { value: 'late', label: 'Vencidos', count: late.length },
+              { value: 'paid', label: 'Pagos', count: inTab('paid').length },
+              { value: 'shared', label: 'Compartilhados', count: inTab('shared').length },
+            ]}
+          />
+        }
+      />
 
       {all.isLoading ? (
         <Loading />
@@ -261,84 +280,105 @@ export function Payables() {
         </Card>
       ) : (
         <>
-          {/* Celular: cartões. */}
-          <ul className="grid gap-2 lg:hidden">
+          {/* Celular: linhas compactas; tocar abre os detalhes e as ações. */}
+          <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card lg:hidden">
             {list.map((p) => {
-              const late = p.status === 'open' && p.dueDate < today;
+              const isOpen = expanded === p.id;
               return (
-                <li key={p.id} className="flex items-center gap-3 rounded-2xl border border-line bg-card p-3.5">
-                  <BrandDot brand={p.supplier} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-semibold text-ink">
-                      {p.supplier} {p.shared && <Pill tone="accent">compartilhado</Pill>}
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setExpanded(isOpen ? null : p.id)}
+                    className={cx('flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-card-2', isOpen && 'bg-card-2')}
+                  >
+                    <BrandDot brand={p.supplier} />
+                    <span className="min-w-0 flex-1">
+                      <strong className="block truncate text-sm font-semibold text-ink">{p.supplier}</strong>
+                      <span className="block truncate text-xs text-muted">
+                        {[p.shared ? 'compartilhado' : null, p.notes].filter(Boolean).join(' · ') || `vence ${formatDate(p.dueDate)}`}
+                      </span>
                     </span>
-                    <span className={cx('text-xs', late ? 'font-semibold text-danger' : 'text-muted')}>
-                      vence {formatDate(p.dueDate)}
-                      {p.notes && <span className="text-muted"> · {p.notes}</span>}
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <strong className="text-sm text-ink tabular-nums">{formatBRL(p.amountCents)}</strong>
+                      {p.status === 'open' ? <DueTag due={p.dueDate} today={today} /> : <StatusPill p={p} today={today} />}
                     </span>
-                  </span>
-                  <span className="grid justify-items-end gap-1">
-                    <strong className="text-ink tabular-nums">{formatBRL(p.amountCents)}</strong>
-                    <StatusPill p={p} today={today} />
-                  </span>
-                  {canWrite && <RowMenu label={`Ações do boleto ${p.supplier}`} actions={actions(p)} />}
+                    <ChevronDown aria-hidden className={cx('size-4 shrink-0 text-muted transition-transform', isOpen && 'rotate-180')} />
+                  </button>
+                  {isOpen && (
+                    <div className="border-t border-line bg-card-2/50 px-3.5 py-3 text-sm">
+                      <p className="text-xs text-muted">
+                        Vence {formatDate(p.dueDate)}
+                        {p.status === 'paid' && p.paidCents !== null && ` · pago ${formatBRL(p.paidCents)}`}
+                        {p.shared && ' · compartilhado'}
+                      </p>
+                      {p.notes && <p className="mt-1 text-ink-2">{p.notes}</p>}
+                      {canWrite && (
+                        <div className="mt-2.5 flex flex-wrap gap-2">
+                          {actions(p).map((a) => (
+                            <Button key={a.label} size="sm" variant={a.danger ? 'danger' : 'primary'} onClick={a.onSelect}>
+                              {a.label}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </li>
               );
             })}
           </ul>
 
           {/* Computador: tabela com menu ⋯. */}
-          <Card className="hidden lg:block">
-            <div className="-mx-2 overflow-x-auto px-2">
-              <table className={tableClass}>
-                <thead>
-                  <tr>
-                    <SortTh k="due" {...th}>
-                      Vencimento
-                    </SortTh>
-                    <SortTh k="supplier" {...th}>
-                      Fornecedor
-                    </SortTh>
-                    <SortTh k="amount" {...th} first="desc" align="right">
-                      Valor
-                    </SortTh>
-                    <SortTh k="status" {...th}>
-                      Situação
-                    </SortTh>
-                    <SortTh k="notes" {...th}>
-                      Observações
-                    </SortTh>
-                    <th className={thClass}>
-                      <span className="sr-only">Ações</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.map((p) => {
-                    const late = p.status === 'open' && p.dueDate < today;
-                    return (
-                      <tr key={p.id}>
-                        <td className={cx(tdClass, 'tabular-nums', late ? 'text-danger' : 'text-ink-2')}>{formatDate(p.dueDate)}</td>
-                        <td className={cx(tdClass, 'text-ink')}>
-                          <span className="flex items-center gap-2">
-                            <BrandDot brand={p.supplier} /> {p.supplier} {p.shared && <Pill tone="accent">compartilhado</Pill>}
-                          </span>
-                        </td>
-                        <td className={cx(tdClass, 'text-right font-medium tabular-nums')}>{formatBRL(p.amountCents)}</td>
-                        <td className={tdClass}>
-                          <StatusPill p={p} today={today} />
-                        </td>
-                        <td className={cx(tdClass, 'max-w-55 truncate text-ink-2')} title={p.notes ?? ''}>
-                          {p.notes ?? ''}
-                        </td>
-                        <td className={cx(tdClass, 'text-right')}>{canWrite && <RowMenu label={`Ações do boleto ${p.supplier}`} actions={actions(p)} />}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </Card>
+          <div className="hidden overflow-x-auto rounded-2xl border border-line bg-card px-2 lg:block">
+            <table className={tableClass}>
+              <thead>
+                <tr>
+                  <SortTh k="due" {...th}>
+                    Vencimento
+                  </SortTh>
+                  <SortTh k="supplier" {...th}>
+                    Fornecedor
+                  </SortTh>
+                  <SortTh k="amount" {...th} first="desc" align="right">
+                    Valor
+                  </SortTh>
+                  <SortTh k="status" {...th}>
+                    Situação
+                  </SortTh>
+                  <SortTh k="notes" {...th}>
+                    Observações
+                  </SortTh>
+                  <th className={thClass}>
+                    <span className="sr-only">Ações</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((p) => {
+                  const late = p.status === 'open' && p.dueDate < today;
+                  return (
+                    <tr key={p.id}>
+                      <td className={cx(tdClass, 'tabular-nums', late ? 'text-danger' : 'text-ink-2')}>{formatDate(p.dueDate)}</td>
+                      <td className={cx(tdClass, 'text-ink')}>
+                        <span className="flex items-center gap-2">
+                          <BrandDot brand={p.supplier} /> {p.supplier} {p.shared && <Pill tone="accent">compartilhado</Pill>}
+                        </span>
+                      </td>
+                      <td className={cx(tdClass, 'text-right font-medium tabular-nums')}>{formatBRL(p.amountCents)}</td>
+                      <td className={tdClass}>
+                        <StatusPill p={p} today={today} />
+                      </td>
+                      <td className={cx(tdClass, 'max-w-55 truncate text-ink-2')} title={p.notes ?? ''}>
+                        {p.notes ?? ''}
+                      </td>
+                      <td className={cx(tdClass, 'text-right')}>{canWrite && <RowMenu label={`Ações do boleto ${p.supplier}`} actions={actions(p)} />}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </>

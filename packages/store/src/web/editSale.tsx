@@ -7,6 +7,7 @@ import { PAYMENT_LABEL, PAYMENT_METHODS, type PaymentMethod, type Product, type 
 import { addDays } from './api';
 import { BrandDot } from './brands';
 import { useBiz } from './context';
+import { CustomerPicker } from './customerPicker';
 import { Modal } from './modal';
 
 const fold = (s: string | null | undefined) =>
@@ -113,6 +114,7 @@ export function EditSaleModal({ sale, onClose }: { sale: Sale; onClose: () => vo
     <Modal
       title={`Editar venda de ${formatDate(sale.date)}`}
       wide
+      tall
       onClose={onClose}
       footer={
         <>
@@ -132,14 +134,7 @@ export function EditSaleModal({ sale, onClose }: { sale: Sale; onClose: () => vo
       <div className="grid gap-4">
         <div className="grid gap-3 sm:grid-cols-[1fr_10rem]">
           <Field label="Cliente">
-            <Select className="w-full" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-              <option value="">Sem cliente (balcão)</option>
-              {customers.data?.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
+            <CustomerPicker customers={customers.data} value={customerId} onChange={setCustomerId} emptyLabel="Sem cliente (balcão)" />
           </Field>
           <Field label="Data">
             <Input type="date" value={date} onChange={(e) => setDate(e.target.value || sale.date)} />

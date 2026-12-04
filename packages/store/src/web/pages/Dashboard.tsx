@@ -1,12 +1,14 @@
+// Início: números do período, o que fazer hoje (agrupado por tipo), vendas por marca, encomendas e caixa previsto.
 import { useQuery } from '@tanstack/react-query';
 import { type ReactNode, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { CHART_SERIES, Card, Empty, Loading, Notice, PageHeader, Pill, StatTile, cx, errorMessage, formatDate, formatMonth, whatsappLink } from '@familia/ui';
+import { CHART_SERIES, Card, ChevronRight, Empty, Loading, Notice, PageHeader, Pill, Plus, StatTile, cx, errorMessage, formatDate, formatMonth, whatsappLink } from '@familia/ui';
 import { FUNNEL_LABEL, PAYMENT_LABEL, type StoreOverview, changePct, formatBRL, replenishMessage } from '../../shared';
 import { addDays, todayBR } from '../api';
 import { BrandDot, NO_BRAND, brandColor, useBrands } from '../brands';
 import { useBiz } from '../context';
+import { Modal } from '../modal';
 import { type PeriodChoice, PeriodPicker, thisMonth, useCycles } from '../period';
 import { dueText } from '../replenish';
 
@@ -40,6 +42,12 @@ function Funnel({ rows }: { rows: StoreOverview['funnel'] }) {
     </ol>
   );
 }
+
+const longDateFmt = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const longDate = (iso: string) => {
+  const t = longDateFmt.format(new Date(`${iso}T12:00:00Z`));
+  return t[0]!.toUpperCase() + t.slice(1);
+};
 
 const compactBRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact', maximumFractionDigits: 1 });
 
@@ -108,22 +116,36 @@ interface Todo {
   to?: string;
   href?: string | null;
   action?: string;
+  /** Pendências do mesmo tipo juntas numa linha só ("3 boletos para pagar"); clicar abre a lista. */
+  items?: Todo[];
 }
+
+/** Junta as pendências de um tipo numa linha quando passam de uma. */
+function group(list: Todo[], make: (list: Todo[]) => Omit<Todo, 'items'>): Todo[] {
+  if (list.length <= 1) return list;
+  return [{ ...make(list), items: list }];
+}
+const worst = (list: Todo[]): Todo['tone'] => (list.some((t) => t.tone === 'danger') ? 'danger' : list.some((t) => t.tone === 'warn') ? 'warn' : list[0]!.tone);
 
 const toneDot: Record<Todo['tone'], string> = { danger: 'bg-danger', warn: 'bg-warn', accent: 'bg-accent', neutral: 'bg-muted' };
 
-function TodoList({ items }: { items: Todo[] }) {
+function TodoList({ items, onOpen }: { items: Todo[]; onOpen?: (t: Todo) => void }) {
   if (!items.length) return <Empty>Nada pendente por hoje. ✨</Empty>;
   return (
     <ul className="grid gap-2">
       {items.map((t) => (
-        <li key={t.key} className="flex items-center gap-3 rounded-xl border border-line bg-page/60 px-3 py-2.5">
+        <li key={t.key} className="flex min-w-0 items-center gap-3 rounded-xl border border-line bg-page/60 px-3 py-2.5">
           <span aria-hidden className={cx('size-2.5 shrink-0 rounded-full', toneDot[t.tone])} />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-semibold text-ink">{t.title}</span>
             <span className="block truncate text-xs text-muted">{t.sub}</span>
           </span>
-          {t.href ? (
+          {t.items && onOpen ? (
+            <button type="button" onClick={() => onOpen(t)} className="flex shrink-0 items-center gap-0.5 text-sm font-semibold text-accent hover:underline">
+              Ver {t.items.length}
+              <ChevronRight aria-hidden className="size-4" />
+            </button>
+          ) : t.href ? (
             <a href={t.href} target="_blank" rel="noreferrer" className="shrink-0 text-sm font-semibold text-accent hover:underline">
               {t.action}
             </a>
@@ -153,6 +175,7 @@ export function Dashboard() {
   const openBills = useQuery({ queryKey: [...key, 'payables', 'open'], queryFn: () => api.payables('open') });
   const orders = useQuery({ queryKey: [...key, 'orders'], queryFn: () => api.orders() });
   const data = d.data;
+  const [openGroup, setOpenGroup] = useState<Todo | null>(null);
 
   // Pendências: fiado vencido ou vencendo, boletos da semana, aniversários próximos, estoque acabando.
   const todos = useMemo<Todo[]>(() => {
@@ -166,28 +189,48 @@ export function Dashboard() {
       if (s.dueDate < c.due) c.due = s.dueDate;
       byCustomer.set(s.customerId, c);
     }
-    for (const [id, c] of [...byCustomer].sort((a, b) => a[1].due.localeCompare(b[1].due))) {
+    const debts = [...byCustomer].sort((a, b) => a[1].due.localeCompare(b[1].due));
+    const fiado: Todo[] = debts.map(([id, c]) => {
       const late = c.due < today;
-      out.push({
+      return {
         key: `fiado-${id}`,
         tone: late ? 'danger' : 'warn',
         title: `Cobrar ${c.name}`,
         sub: `${formatBRL(c.cents)} · ${late ? `venceu ${formatDate(c.due)}` : `vence ${formatDate(c.due)}`}`,
         to: `/loja/clientes/${id}?aba=fiado`,
         action: 'Ver fiado',
-      });
-    }
+      };
+    });
+    out.push(
+      ...group(fiado, (l) => {
+        const late = debts.filter(([, c]) => c.due < today).length;
+        return {
+          key: 'fiado',
+          tone: worst(l),
+          title: `Cobrar ${l.length} clientes`,
+          sub: `${formatBRL(debts.reduce((a, [, c]) => a + c.cents, 0))} · ${late ? `${late} com fiado vencido` : 'vencendo nos próximos 3 dias'}`,
+          to: '/loja/receber',
+        };
+      }),
+    );
     const week = addDays(today, 7);
-    for (const b of (openBills.data ?? []).filter((x) => x.dueDate <= week).sort((x, y) => x.dueDate.localeCompare(y.dueDate))) {
-      out.push({
-        key: `boleto-${b.id}`,
-        tone: b.dueDate < today ? 'danger' : 'warn',
-        title: `Boleto ${b.supplier}`,
-        sub: `${formatBRL(b.amountCents)} · ${b.dueDate < today ? `venceu ${formatDate(b.dueDate)}` : `vence ${formatDate(b.dueDate)}`}`,
-        to: '/loja/boletos',
-        action: 'Pagar',
-      });
-    }
+    const bills = (openBills.data ?? []).filter((x) => x.dueDate <= week).sort((x, y) => x.dueDate.localeCompare(y.dueDate));
+    const billTodos: Todo[] = bills.map((b) => ({
+      key: `boleto-${b.id}`,
+      tone: b.dueDate < today ? 'danger' : 'warn',
+      title: `Boleto ${b.supplier}`,
+      sub: `${formatBRL(b.amountCents)} · ${b.dueDate < today ? `venceu ${formatDate(b.dueDate)}` : b.dueDate === today ? 'vence hoje' : `vence ${formatDate(b.dueDate)}`}`,
+      to: '/loja/boletos',
+      action: 'Pagar',
+    }));
+    out.push(
+      ...group(billTodos, (l) => {
+        const late = bills.filter((b) => b.dueDate < today).length;
+        const dueToday = bills.filter((b) => b.dueDate === today).length;
+        const when = [late && `${late} vencido(s)`, dueToday && `${dueToday} vence(m) hoje`].filter(Boolean).join(' · ') || 'vencem nesta semana';
+        return { key: 'boletos', tone: worst(l), title: `${l.length} boletos para pagar`, sub: `${formatBRL(bills.reduce((a, b) => a + b.amountCents, 0))} · ${when}`, to: '/loja/boletos' };
+      }),
+    );
     // Encomendas: o que chegou e falta entregar; o que as clientes pediram e ainda não foi pedido à marca.
     const items = orders.data ?? [];
     const arrived = items.filter((i) => i.status === 'arrived' && i.customerId);
@@ -215,19 +258,29 @@ export function Dashboard() {
       });
     }
     // Ciclo fechando: pedido à marca até a data limite.
-    for (const c of cycles.filter((x) => x.orderDeadline && x.orderDeadline >= today && x.orderDeadline <= addDays(today, 3))) {
-      out.push({
-        key: `ciclo-${c.id}`,
-        tone: c.orderDeadline === today ? 'danger' : 'warn',
-        title: `Fechar o pedido ${c.brand} · ${c.name}`,
-        sub: c.orderDeadline === today ? 'o prazo é hoje' : `até ${formatDate(c.orderDeadline)}`,
+    const closing = cycles.filter((x) => x.orderDeadline && x.orderDeadline >= today && x.orderDeadline <= addDays(today, 3));
+    const cycleTodos: Todo[] = closing.map((c) => ({
+      key: `ciclo-${c.id}`,
+      tone: c.orderDeadline === today ? 'danger' : 'warn',
+      title: `Fechar o pedido ${c.brand} · ${c.name}`,
+      sub: c.orderDeadline === today ? 'o prazo é hoje' : `até ${formatDate(c.orderDeadline)}`,
+      to: '/loja/pedidos?aba=pedir',
+      action: 'Pedir',
+    }));
+    out.push(
+      ...group(cycleTodos, (l) => ({
+        key: 'ciclos',
+        tone: worst(l),
+        title: `Fechar ${l.length} pedidos de ciclo`,
+        sub: closing.map((c) => c.brand).join(', '),
         to: '/loja/pedidos?aba=pedir',
-        action: 'Pedir',
-      });
-    }
-    // Reposição: quem deve estar precisando de novo (os 5 mais urgentes).
-    for (const r of (replenish.data ?? []).slice(0, 5)) {
-      out.push({
+      })),
+    );
+    // Reposição: quem deve estar precisando de novo (os 10 mais urgentes, juntos numa linha).
+    const toOffer = (replenish.data ?? []).slice(0, 10);
+    const repor: Todo[] = [];
+    for (const r of toOffer) {
+      repor.push({
         key: `repor-${r.customerId}-${r.productId}`,
         tone: 'accent',
         title: `Oferecer ${r.productName} a ${r.customerName}`,
@@ -237,12 +290,21 @@ export function Dashboard() {
         action: r.customerPhone ? 'WhatsApp' : 'Ver',
       });
     }
+    out.push(
+      ...group(repor, (l) => ({
+        key: 'repor',
+        tone: 'accent',
+        title: `Oferecer reposição a ${new Set(toOffer.map((r) => r.customerId)).size} cliente(s)`,
+        sub: `${l.length} produto(s) que devem estar acabando`,
+      })),
+    );
     if (data && month === today.slice(0, 7)) {
       const day = Number(today.slice(8));
+      const niver: Todo[] = [];
       for (const c of data.birthdays) {
         const bd = Number(c.birthday.slice(3));
         if (bd < day || bd > day + 7) continue;
-        out.push({
+        niver.push({
           key: `niver-${c.id}`,
           tone: 'accent',
           title: `Aniversário de ${c.name}`,
@@ -252,6 +314,7 @@ export function Dashboard() {
           action: c.phone ? 'Parabéns' : 'Ver',
         });
       }
+      out.push(...group(niver, (l) => ({ key: 'niver', tone: 'accent', title: `${l.length} aniversários nesta semana`, sub: l.map((t) => String(t.title).replace('Aniversário de ', '')).join(', ') })));
       if (data.lowStock.length)
         out.push({
           key: 'estoque',
@@ -279,18 +342,20 @@ export function Dashboard() {
   return (
     <>
       <PageHeader
-        eyebrow="Início"
         title={business.name}
+        description={longDate(today)}
         actions={
           <>
             <PeriodPicker value={period} onChange={(p) => setPeriod(p ?? thisMonth())} />
             {canWrite && (
               <span className="hidden gap-2 lg:flex">
-                <Link to="/loja/vender" className="inline-flex items-center rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-ink hover:brightness-110">
-                  + Nova venda
+                <Link to="/loja/vender" className="inline-flex h-9.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-ink hover:brightness-110">
+                  <Plus aria-hidden className="size-4" strokeWidth={2.4} />
+                  Nova venda
                 </Link>
-                <Link to="/loja/clientes?novo=1" className="inline-flex items-center rounded-lg border border-line-strong bg-card px-4 py-2.5 text-sm font-semibold text-ink hover:border-accent">
-                  + Cliente
+                <Link to="/loja/clientes?novo=1" className="inline-flex h-9.5 items-center gap-1.5 rounded-lg border border-line-strong bg-card px-4 text-sm font-semibold text-ink hover:border-accent">
+                  <Plus aria-hidden className="size-4" strokeWidth={2.4} />
+                  Cliente
                 </Link>
               </span>
             )}
@@ -302,7 +367,7 @@ export function Dashboard() {
         <Loading />
       ) : (
         <>
-          <div className="mb-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          <div className="mb-4 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
             <StatTile
               label={`Vendas · ${period.label}`}
               value={formatBRL(o.sales.revenueCents)}
@@ -342,13 +407,16 @@ export function Dashboard() {
             />
           </div>
 
-          <div className="mb-5 grid gap-5 xl:grid-cols-[1.2fr_1fr]">
+          {/* Para hoje e Vendas por marca com altura fixa: a lista rola por dentro e o resto da tela continua à vista. */}
+          <div className="mb-4 grid gap-4 xl:grid-cols-[1.2fr_1fr]">
             <Card title="Para hoje">
-              {openSales.isLoading || openBills.isLoading ? <Loading /> : <TodoList items={todos} />}
+              <div className="-mr-2 max-h-80 overflow-y-auto pr-2">
+                {openSales.isLoading || openBills.isLoading ? <Loading /> : <TodoList items={todos} onOpen={setOpenGroup} />}
+              </div>
             </Card>
             <Card title={`Vendas por marca · ${period.label}`}>
               {byBrand.length ? (
-                <ul className="grid gap-3">
+                <ul className="-mr-2 grid max-h-80 gap-3 overflow-y-auto pr-2">
                   {byBrand.map((b) => (
                     <li key={b.brand} className="grid gap-1.5">
                       <span className="flex items-center justify-between gap-3 text-sm">
@@ -378,11 +446,11 @@ export function Dashboard() {
             </Card>
           </div>
 
-          <Card title="Encomendas das clientes" className="mb-5" actions={<Pill>agora</Pill>}>
+          <Card title="Encomendas das clientes" className="mb-4" actions={<Pill>agora</Pill>}>
             <Funnel rows={o.funnel} />
           </Card>
 
-          <div className="mb-5 grid gap-5 xl:grid-cols-[1.4fr_1fr]">
+          <div className="mb-4 grid gap-4 xl:grid-cols-[1.4fr_1fr]">
             <Card title="Caixa previsto">
               <CashflowChart rows={data.cashflow} />
             </Card>
@@ -407,7 +475,7 @@ export function Dashboard() {
             </Card>
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-2">
+          <div className="grid gap-4 lg:grid-cols-2">
             <Card title="Estoque baixo">
               {data.lowStock.length ? (
                 <ul className="grid gap-2 text-sm">
@@ -449,6 +517,21 @@ export function Dashboard() {
             </Card>
           </div>
         </>
+      )}
+      {openGroup?.items && (
+        <Modal
+          title={openGroup.title}
+          onClose={() => setOpenGroup(null)}
+          footer={
+            openGroup.to && (
+              <Link to={openGroup.to} className="inline-flex items-center rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-ink hover:brightness-110">
+                Abrir a lista
+              </Link>
+            )
+          }
+        >
+          <TodoList items={openGroup.items} />
+        </Modal>
       )}
     </>
   );

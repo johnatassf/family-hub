@@ -1,16 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { type FormEvent, Fragment, useId, useState } from 'react';
+import { type FormEvent, useId, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   Button,
   Card,
+  ChevronDown,
   Empty,
   Field,
+  FilterBar,
   Input,
   Loading,
   Notice,
   PageHeader,
   Pill,
+  Plus,
+  ScanText,
+  SearchField,
   Segmented,
   Select,
   SortTh,
@@ -29,7 +34,7 @@ import { CATEGORIES, KIND_LABEL, type Product, type ProductKind, formatBRL, marg
 import { shrinkImage } from '../api';
 import { BrandDot, brandOptions, useBrands } from '../brands';
 import { useBiz } from '../context';
-import { RowMenu } from '../menu';
+import { Chips, RowMenu, Tabs } from '../menu';
 import { ImportNoteModal } from '../importNote';
 import { Modal } from '../modal';
 
@@ -266,6 +271,7 @@ function MergeModal({ product, all, onDone }: { product: Product; all: Product[]
     <Modal
       title={`Juntar “${product.name}”`}
       onClose={onDone}
+      tall
       footer={
         <>
           <Button type="button" variant="outline" onClick={onDone}>
@@ -389,7 +395,8 @@ function StockForm({ product, onDone }: { product: Product; onDone: () => void }
   );
 }
 
-function KitCard({ kit, catalog }: { kit: Product; catalog: Product[] }) {
+/** Kit em linha compacta: tocar abre a composição, com o botão de editar e o campo de adicionar item. */
+function KitRow({ kit, catalog, open, onToggle }: { kit: Product; catalog: Product[]; open: boolean; onToggle: () => void }) {
   const { api, key, canWrite } = useBiz();
   const qc = useQueryClient();
   const [componentId, setComponentId] = useState('');
@@ -403,93 +410,107 @@ function KitCard({ kit, catalog }: { kit: Product; catalog: Product[] }) {
   const options = catalog.filter((p) => p.kind !== 'kit' && p.active && !comps.some((c) => c.componentId === p.id));
   const m = marginPct(kit.costCents, kit.priceCents);
   return (
-    <Card>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="font-semibold text-ink">{kit.name}</h3>
-          <p className="mt-1 text-xs text-muted">
-            Custo {kit.costCents !== null ? formatBRL(kit.costCents) : comps.length ? 'incompleto (falta custo de algum item)' : '—'} · Preço{' '}
-            {kit.priceCents !== null ? formatBRL(kit.priceCents) : '—'}
+    <li>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className={cx('flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-card-2 lg:px-4', open && 'bg-card-2')}
+      >
+        <ChevronDown aria-hidden className={cx('size-4 shrink-0 text-muted transition-transform', open ? 'rotate-0' : '-rotate-90')} />
+        <span className="min-w-0 flex-1">
+          <strong className="block truncate text-sm font-semibold text-ink">{kit.name}</strong>
+          <span className="block truncate text-xs text-muted">
+            {comps.length ? `${comps.length} item(ns)` : 'sem itens'} · custo {kit.costCents !== null ? formatBRL(kit.costCents) : comps.length ? 'incompleto' : '—'}
             {m !== null && ` · margem ${m.toLocaleString('pt-BR')}%`}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+          </span>
+        </span>
+        <span className="flex shrink-0 flex-col items-end gap-1">
+          <strong className="text-sm text-ink tabular-nums">{kit.priceCents !== null ? formatBRL(kit.priceCents) : '—'}</strong>
           {kit.buildable != null && <Pill tone={kit.buildable > 0 ? 'accent' : 'danger'}>dá p/ montar {kit.buildable}</Pill>}
-          {canWrite && (
-            <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
-              Editar
-            </Button>
+        </span>
+      </button>
+      {open && (
+        <div className="border-t border-line bg-card-2/50 px-3.5 py-3 lg:px-4 lg:pl-11">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <p className="text-xs text-muted">
+              Custo {kit.costCents !== null ? formatBRL(kit.costCents) : comps.length ? 'incompleto (falta custo de algum item)' : '—'} · Preço{' '}
+              {kit.priceCents !== null ? formatBRL(kit.priceCents) : '—'}
+              {m !== null && ` · margem ${m.toLocaleString('pt-BR')}%`}
+            </p>
+            {canWrite && (
+              <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+                Editar kit
+              </Button>
+            )}
+          </div>
+          {kit.costCents !== null && (kit.priceCents === null || (m !== null && m < 30)) && (
+            <p className="mt-2 text-xs text-warn">! Sugestão: para 40% de margem, venda por {formatBRL(suggestedPrice(kit.costCents, 40))}.</p>
           )}
+          <ul className="mt-2 divide-y divide-line/70 rounded-xl border border-line bg-card px-3 text-sm">
+            {comps.map((c) => (
+              <li key={c.componentId} className="flex items-center justify-between gap-2 py-2">
+                <span className="min-w-0 text-ink-2">
+                  {c.qty}× {c.name}
+                  {c.stockQty !== null && <span className="ml-1 text-xs text-muted">(estoque {c.stockQty})</span>}
+                </span>
+                <span className="flex shrink-0 items-center gap-2 tabular-nums">
+                  {c.costCents !== null ? formatBRL(c.costCents * c.qty) : <span className="text-xs text-warn">sem custo</span>}
+                  {canWrite && (
+                    <button
+                      type="button"
+                      className="px-1 text-muted hover:text-danger"
+                      aria-label={`Tirar ${c.name}`}
+                      onClick={() => save.mutate(comps.filter((x) => x.componentId !== c.componentId).map((x) => ({ componentId: x.componentId, qty: x.qty })))}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              </li>
+            ))}
+            {!comps.length && <li className="py-2 text-xs text-muted">Monte o kit com produtos e embalagens: o custo e o estoque saem dos componentes.</li>}
+          </ul>
+          {canWrite && (
+            <form
+              className="mt-2.5 flex flex-wrap items-end gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!componentId) return;
+                save.mutate([...comps.map((x) => ({ componentId: x.componentId, qty: x.qty })), { componentId, qty: Math.max(1, Number(qty) || 1) }]);
+                setComponentId('');
+                setQty('1');
+              }}
+            >
+              <Select className="min-w-48 flex-1" value={componentId} onChange={(e) => setComponentId(e.target.value)} aria-label="Componente">
+                <option value="">Adicionar item ao kit…</option>
+                {options.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} {p.kind === 'supply' ? '(insumo)' : ''}
+                  </option>
+                ))}
+              </Select>
+              <Input className="w-16" type="number" min={1} value={qty} onChange={(e) => setQty(e.target.value)} aria-label="Quantidade" />
+              <Button type="submit" size="sm" variant="outline" loading={save.isPending}>
+                Adicionar
+              </Button>
+            </form>
+          )}
+          {save.isError && <p className="mt-2 text-xs text-danger">{errorMessage(save.error)}</p>}
         </div>
-      </div>
-      {kit.costCents !== null && (kit.priceCents === null || (m !== null && m < 30)) && (
-        <p className="mt-2 text-xs text-warn">! Sugestão: para 40% de margem, venda por {formatBRL(suggestedPrice(kit.costCents, 40))}.</p>
       )}
       {editing && <ProductForm kind="kit" product={kit} onDone={() => setEditing(false)} />}
-      <ul className="mt-3 grid gap-1.5 text-sm">
-        {comps.map((c) => (
-          <li key={c.componentId} className="flex items-center justify-between gap-2 border-b border-line/50 py-1">
-            <span className="text-ink-2">
-              {c.qty}× {c.name}
-              {c.stockQty !== null && <span className="ml-1 text-xs text-muted">(estoque {c.stockQty})</span>}
-            </span>
-            <span className="flex items-center gap-2 tabular-nums">
-              {c.costCents !== null ? formatBRL(c.costCents * c.qty) : <span className="text-xs text-warn">sem custo</span>}
-              {canWrite && (
-                <button
-                  className="text-muted hover:text-danger"
-                  aria-label={`Tirar ${c.name}`}
-                  onClick={() =>
-                    save.mutate(
-                      comps
-                        .filter((x) => x.componentId !== c.componentId)
-                        .map((x) => ({
-                          componentId: x.componentId,
-                          qty: x.qty,
-                        })),
-                    )
-                  }
-                >
-                  ×
-                </button>
-              )}
-            </span>
-          </li>
-        ))}
-        {!comps.length && <li className="text-xs text-muted">Monte o kit com produtos e embalagens: o custo e o estoque saem dos componentes.</li>}
-      </ul>
-      {canWrite && (
-        <form
-          className="mt-3 flex flex-wrap items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!componentId) return;
-            save.mutate([...comps.map((x) => ({ componentId: x.componentId, qty: x.qty })), { componentId, qty: Math.max(1, Number(qty) || 1) }]);
-            setComponentId('');
-            setQty('1');
-          }}
-        >
-          <Select className="min-w-48 flex-1" value={componentId} onChange={(e) => setComponentId(e.target.value)} aria-label="Componente">
-            <option value="">Adicionar item ao kit…</option>
-            {options.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} {p.kind === 'supply' ? '(insumo)' : ''}
-              </option>
-            ))}
-          </Select>
-          <Input className="w-16" type="number" min={1} value={qty} onChange={(e) => setQty(e.target.value)} aria-label="Quantidade" />
-          <Button type="submit" size="sm" variant="outline" loading={save.isPending}>
-            Adicionar
-          </Button>
-        </form>
-      )}
-      {save.isError && <p className="mt-2 text-xs text-danger">{errorMessage(save.error)}</p>}
-    </Card>
+    </li>
   );
 }
 
+type Show = 'todos' | 'conferir' | 'revista' | 'acabando';
+
+const KIND_PLURAL: Record<ProductKind, [string, string]> = { product: ['produto', 'produtos'], kit: ['kit', 'kits'], supply: ['insumo', 'insumos'] };
+const isLow = (p: Product) => p.stockQty !== null && p.minStock !== null && p.stockQty <= p.minStock;
+
 export function Products() {
-  const { api, key, canWrite, business } = useBiz();
+  const { api, key, canWrite } = useBiz();
   const products = useQuery({
     queryKey: [...key, 'products'],
     queryFn: api.products,
@@ -509,11 +530,11 @@ export function Products() {
   const [editing, setEditing] = useState<Product | null>(null);
   const [stocking, setStocking] = useState<Product | null>(null);
   const [merging, setMerging] = useState<Product | null>(null);
+  const [openKit, setOpenKit] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
   const [brand, setBrand] = useState('');
-  const [onlyReview, setOnlyReview] = useState(false);
-  const [onlyPromo, setOnlyPromo] = useState(false);
+  const [show, setShow] = useState<Show>('todos');
   const all = products.data ?? [];
   const ofTab = all.filter((p) => p.kind === tab);
   const categories = [...new Set(ofTab.map((p) => p.category).filter((c): c is string => Boolean(c)))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
@@ -522,12 +543,14 @@ export function Products() {
     (p) =>
       (!category || p.category === category) &&
       (!brand || p.brand === brand) &&
-      (!onlyReview || p.needsReview) &&
-      (!onlyPromo || p.promo) &&
+      (show !== 'conferir' || p.needsReview) &&
+      (show !== 'revista' || p.promo) &&
+      (show !== 'acabando' || isLow(p)) &&
       matchesSearch(search, p.name, p.brand, p.category, p.sku, ...(p.aliases ?? [])),
   );
   const toReview = ofTab.filter((p) => p.needsReview).length;
   const promos = ofTab.filter((p) => p.promo).length;
+  const low = ofTab.filter(isLow).length;
   const {
     sorted: list,
     sort,
@@ -548,22 +571,62 @@ export function Products() {
   );
   const th = { sort, onSort: setSort };
   const noCost = all.filter((p) => p.kind === 'product' && p.costCents === null).length;
+  const count = (k: ProductKind) => all.filter((p) => p.kind === k).length;
+  const [one, many] = KIND_PLURAL[tab];
+  const summary = [`${ofTab.length} ${ofTab.length === 1 ? one : many}`, low ? `${low} acabando` : null, toReview ? `${toReview} a conferir` : null].filter(Boolean).join(' · ');
+  const showBrand = tab === 'product' && brandsInTab.length > 1;
+  // Chip com zero some, menos o que está ligado (para dar para voltar).
+  const chipOptions = (
+    [
+      { value: 'todos', label: 'Todos' },
+      { value: 'acabando', label: 'Acabando', count: low },
+      { value: 'conferir', label: 'A conferir', count: toReview },
+      { value: 'revista', label: 'Na revista', count: promos },
+    ] as { value: Show; label: string; count?: number }[]
+  ).filter((o) => o.value === 'todos' || o.count || show === o.value);
+  const changeTab = (v: ProductKind) => {
+    setTab(v);
+    setCategory('');
+    setBrand('');
+    setShow('todos');
+    setOpenKit(null);
+  };
+  const rowActions = (p: Product) => [
+    { label: 'Lançar estoque', onSelect: () => setStocking(p) },
+    { label: 'Editar', onSelect: () => setEditing(p) },
+    { label: 'Juntar com outro…', onSelect: () => setMerging(p), hidden: p.kind === 'kit' },
+  ];
 
   return (
     <>
       <PageHeader
-        eyebrow={business.name}
         title="Produtos e kits"
-        description="Produtos de revenda, kits e cestas montados por você, e insumos (caixas, laços, papel)."
+        description={products.data ? summary : undefined}
         actions={
           canWrite && (
             <>
+              {/* No celular "Cadastrar pela nota" e "Novo produto" já estão no ➕; kit e insumo continuam aqui. */}
               {tab === 'product' && (
-                <Button variant="outline" onClick={() => setImporting(true)}>
-                  📄 Cadastrar pela nota
-                </Button>
+                <button
+                  type="button"
+                  onClick={() => setImporting(true)}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line-strong bg-card px-4 text-sm font-semibold text-ink hover:border-accent max-lg:hidden"
+                >
+                  <ScanText aria-hidden className="size-4" />
+                  Cadastrar pela nota
+                </button>
               )}
-              <Button onClick={() => setCreating(true)}>+ {KIND_LABEL[tab]}</Button>
+              <button
+                type="button"
+                onClick={() => setCreating(true)}
+                className={cx(
+                  'inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-ink hover:brightness-110',
+                  tab === 'product' && 'max-lg:hidden',
+                )}
+              >
+                <Plus aria-hidden className="size-4" strokeWidth={2.4} />
+                {tab === 'product' ? 'Novo produto' : tab === 'kit' ? 'Novo kit' : 'Novo insumo'}
+              </button>
             </>
           )
         }
@@ -571,54 +634,45 @@ export function Products() {
       {imported && <Notice tone="success">{imported}</Notice>}
       {products.isError && <Notice tone="error">{errorMessage(products.error)}</Notice>}
       {noCost > 0 && tab === 'product' && <Notice tone="warn">{noCost} produto(s) sem custo: o lucro e o custo dos kits ficam incompletos até você preencher.</Notice>}
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <Segmented<ProductKind>
+      <div className="mb-4">
+        <Tabs<ProductKind>
           label="Tipo"
           value={tab}
-          onChange={(v) => (setTab(v), setCategory(''))}
+          onChange={changeTab}
           options={[
-            {
-              value: 'product',
-              label: `Produtos (${all.filter((p) => p.kind === 'product').length})`,
-            },
-            {
-              value: 'kit',
-              label: `Kits e cestas (${all.filter((p) => p.kind === 'kit').length})`,
-            },
-            {
-              value: 'supply',
-              label: `Insumos (${all.filter((p) => p.kind === 'supply').length})`,
-            },
+            { value: 'product', label: 'Produtos', count: count('product') },
+            { value: 'kit', label: 'Kits e cestas', count: count('kit') },
+            { value: 'supply', label: 'Insumos', count: count('supply') },
           ]}
         />
-        <Input type="search" className="w-full sm:w-64" placeholder="Buscar nome, marca…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar" />
-        {tab === 'product' && brandsInTab.length > 1 && (
-          <Select aria-label="Marca" value={brand} onChange={(e) => setBrand(e.target.value)}>
-            <option value="">Todas as marcas</option>
-            {brandsInTab.map((b) => (
-              <option key={b}>{b}</option>
-            ))}
-          </Select>
-        )}
-        {toReview > 0 && (
-          <Button size="sm" variant={onlyReview ? 'primary' : 'outline'} aria-pressed={onlyReview} onClick={() => setOnlyReview((v) => !v)}>
-            A conferir ({toReview})
-          </Button>
-        )}
-        {promos > 0 && (
-          <Button size="sm" variant={onlyPromo ? 'primary' : 'outline'} aria-pressed={onlyPromo} onClick={() => setOnlyPromo((v) => !v)}>
-            Na revista ({promos})
-          </Button>
-        )}
-        {categories.length > 0 && (
-          <Select aria-label="Categoria" value={category} onChange={(e) => setCategory(e.target.value)}>
-            <option value="">Todas as categorias</option>
-            {categories.map((c) => (
-              <option key={c}>{c}</option>
-            ))}
-          </Select>
-        )}
       </div>
+      <FilterBar
+        search={<SearchField value={search} onChange={setSearch} placeholder={tab === 'product' ? 'Nome, marca ou código' : 'Buscar pelo nome'} label="Buscar" />}
+        active={(brand ? 1 : 0) + (category ? 1 : 0)}
+        filters={
+          showBrand || categories.length > 0 ? (
+            <>
+              {showBrand && (
+                <Select aria-label="Marca" value={brand} onChange={(e) => setBrand(e.target.value)}>
+                  <option value="">Todas as marcas</option>
+                  {brandsInTab.map((b) => (
+                    <option key={b}>{b}</option>
+                  ))}
+                </Select>
+              )}
+              {categories.length > 0 && (
+                <Select aria-label="Categoria" value={category} onChange={(e) => setCategory(e.target.value)}>
+                  <option value="">Todas as categorias</option>
+                  {categories.map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </Select>
+              )}
+            </>
+          ) : undefined
+        }
+        chips={chipOptions.length > 1 ? <Chips<Show> label="Mostrar" value={show} onChange={setShow} options={chipOptions} /> : undefined}
+      />
       {creating && <ProductForm kind={tab} onDone={() => setCreating(false)} />}
       {editing && <ProductForm kind={editing.kind} product={editing} onDone={() => setEditing(null)} />}
       {stocking && <StockForm product={stocking} onDone={() => setStocking(null)} />}
@@ -634,157 +688,139 @@ export function Products() {
       {merging && <MergeModal product={merging} all={all} onDone={() => setMerging(null)} />}
       {products.isLoading ? (
         <Loading />
+      ) : !list.length ? (
+        <Card>
+          <Empty>
+            {ofTab.length
+              ? 'Nenhum item com esse filtro.'
+              : tab === 'kit'
+                ? 'Nenhum kit ainda. Crie um (ex.: “Cesta Dia das Mães”) e adicione os produtos e a embalagem.'
+                : 'Nada cadastrado aqui ainda.'}
+          </Empty>
+        </Card>
       ) : tab === 'kit' ? (
-        list.length ? (
-          <div className="grid gap-5 xl:grid-cols-2">
-            {list.map((k) => (
-              <KitCard key={k.id} kit={k} catalog={all} />
-            ))}
-          </div>
-        ) : (
-          <Card>
-            <Empty>Nenhum kit ainda. Crie um (ex.: “Cesta Dia das Mães”) e adicione os produtos e a embalagem.</Empty>
-          </Card>
-        )
+        <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+          {list.map((k) => (
+            <KitRow key={k.id} kit={k} catalog={all} open={openKit === k.id} onToggle={() => setOpenKit(openKit === k.id ? null : k.id)} />
+          ))}
+        </ul>
       ) : (
         <>
-          {/* Celular: cartões; tocar abre a edição. */}
-          <ul className="grid gap-2 lg:hidden">
+          {/* Celular: linhas compactas; tocar abre a edição. */}
+          <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card lg:hidden">
             {list.map((p) => {
-              const low = p.stockQty !== null && p.minStock !== null && p.stockQty <= p.minStock;
+              const lowStock = isLow(p);
               return (
-                <li key={p.id} className={cx('flex items-center gap-3 rounded-2xl border border-line bg-card p-3.5', !p.active && 'opacity-50')}>
-                  <BrandDot brand={p.brand} />
-                  <button type="button" disabled={!canWrite} onClick={() => setEditing(p)} className="min-w-0 flex-1 text-left">
-                    <span className="block truncate text-[15px] font-semibold text-ink">{p.name}</span>
-                    {(p.needsReview || p.promo) && (
-                      <span className="mt-0.5 flex gap-1">
-                        {p.needsReview && <Pill tone="warn">conferir</Pill>}
-                        <PromoPill p={p} />
+                <li key={p.id} className={cx('flex items-center gap-1 pr-1.5', !p.active && 'opacity-50')}>
+                  <button type="button" disabled={!canWrite} onClick={() => setEditing(p)} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-3.5 text-left">
+                    <BrandDot brand={p.brand} />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <strong className="min-w-0 truncate text-sm font-semibold text-ink">{p.name}</strong>
+                        {p.needsReview && (
+                          <span className="shrink-0">
+                            <Pill tone="warn">conferir</Pill>
+                          </span>
+                        )}
+                        {p.promo && (
+                          <span className="shrink-0">
+                            <PromoPill p={p} />
+                          </span>
+                        )}
                       </span>
-                    )}
-                    <span className="text-xs text-muted">{[p.brand, p.sku, p.size, p.costCents !== null ? `custo ${formatBRL(p.costCents)}` : 'sem custo'].filter(Boolean).join(' · ')}</span>
+                      <span className="block truncate text-xs text-muted">
+                        {[p.brand, p.sku, p.size, p.costCents !== null ? `custo ${formatBRL(p.costCents)}` : 'sem custo'].filter(Boolean).join(' · ')}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 flex-col items-end">
+                      <strong className="text-sm text-ink tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</strong>
+                      <span className={cx('text-[11px]', lowStock ? 'font-semibold text-danger' : 'text-muted')}>{p.stockQty !== null ? `${p.stockQty} em estoque` : 'sem controle'}</span>
+                    </span>
                   </button>
-                  <span className="text-right">
-                    <span className="block font-semibold text-ink tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</span>
-                    <span className={cx('text-xs', low ? 'font-semibold text-danger' : 'text-muted')}>{p.stockQty !== null ? `${p.stockQty} em estoque` : 'sem controle'}</span>
-                  </span>
-                  {canWrite && (
-                    <RowMenu
-                      label={`Ações de ${p.name}`}
-                      actions={[
-                        {
-                          label: 'Lançar estoque',
-                          onSelect: () => setStocking(p),
-                        },
-                        { label: 'Editar', onSelect: () => setEditing(p) },
-                        { label: 'Juntar com outro…', onSelect: () => setMerging(p), hidden: p.kind === 'kit' },
-                      ]}
-                    />
-                  )}
+                  {canWrite && <RowMenu label={`Ações de ${p.name}`} actions={rowActions(p)} />}
                 </li>
               );
             })}
-            {!list.length && (
-              <Card>
-                <Empty>{ofTab.length ? 'Nenhum item com esse filtro.' : 'Nada cadastrado aqui ainda.'}</Empty>
-              </Card>
-            )}
           </ul>
-          <Card className="hidden lg:block">
-            {list.length ? (
-              <div className="-mx-2 overflow-x-auto px-2">
-                <table className={tableClass}>
-                  <thead>
-                    <tr>
-                      <SortTh k="name" {...th}>
-                        Nome
-                      </SortTh>
+          {/* Computador: tabela ordenável com menu ⋯. */}
+          <div className="hidden overflow-x-auto rounded-2xl border border-line bg-card px-2 lg:block">
+            <table className={tableClass}>
+              <thead>
+                <tr>
+                  <SortTh k="name" {...th}>
+                    Nome
+                  </SortTh>
+                  {tab === 'product' && (
+                    <SortTh k="brand" {...th}>
+                      Marca
+                    </SortTh>
+                  )}
+                  <SortTh k="category" {...th}>
+                    Categoria
+                  </SortTh>
+                  <SortTh k="cost" {...th} first="desc" align="right">
+                    Custo
+                  </SortTh>
+                  {tab === 'product' && (
+                    <SortTh k="price" {...th} first="desc" align="right">
+                      Preço
+                    </SortTh>
+                  )}
+                  {tab === 'product' && (
+                    <SortTh k="margin" {...th} first="desc" align="right">
+                      Margem
+                    </SortTh>
+                  )}
+                  <SortTh k="stock" {...th} align="right">
+                    Estoque
+                  </SortTh>
+                  {tab === 'product' && (
+                    <SortTh k="sold" {...th} first="desc" align="right">
+                      Vendidos 30d
+                    </SortTh>
+                  )}
+                  <th className={thClass}>
+                    <span className="sr-only">Ações</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((p) => {
+                  const m = marginPct(p.costCents, p.priceCents);
+                  const lowStock = isLow(p);
+                  return (
+                    <tr key={p.id} className={cx(!p.active && 'opacity-50')}>
+                      <td className={cx(tdClass, 'max-w-70 truncate text-ink')} title={p.notes ?? p.name}>
+                        <span className="inline-flex items-center gap-1.5">
+                          {canWrite ? (
+                            <button type="button" className="font-semibold hover:underline" onClick={() => setEditing(p)}>
+                              {p.name}
+                            </button>
+                          ) : (
+                            p.name
+                          )}
+                          {p.size && <span className="text-xs text-muted">{p.size}</span>}
+                          {p.needsReview && <Pill tone="warn">conferir</Pill>}
+                          <PromoPill p={p} />
+                        </span>
+                      </td>
+                      {tab === 'product' && <td className={cx(tdClass, 'text-ink-2')}>{p.brand ?? '—'}</td>}
+                      <td className={cx(tdClass, 'text-ink-2')}>{p.category ?? '—'}</td>
+                      <td className={cx(tdClass, 'text-right tabular-nums')}>{p.costCents !== null ? formatBRL(p.costCents) : <span className="text-warn">—</span>}</td>
+                      {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums')}>{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</td>}
                       {tab === 'product' && (
-                        <SortTh k="brand" {...th}>
-                          Marca
-                        </SortTh>
+                        <td className={cx(tdClass, 'text-right tabular-nums', m !== null && m < 20 ? 'text-warn' : 'text-ink-2')}>{m !== null ? `${m.toLocaleString('pt-BR')}%` : '—'}</td>
                       )}
-                      <SortTh k="category" {...th}>
-                        Categoria
-                      </SortTh>
-                      <SortTh k="cost" {...th} first="desc" align="right">
-                        Custo
-                      </SortTh>
-                      {tab === 'product' && (
-                        <SortTh k="price" {...th} first="desc" align="right">
-                          Preço
-                        </SortTh>
-                      )}
-                      {tab === 'product' && (
-                        <SortTh k="margin" {...th} first="desc" align="right">
-                          Margem
-                        </SortTh>
-                      )}
-                      <SortTh k="stock" {...th} align="right">
-                        Estoque
-                      </SortTh>
-                      {tab === 'product' && (
-                        <SortTh k="sold" {...th} first="desc" align="right">
-                          Vendidos 30d
-                        </SortTh>
-                      )}
-                      <th className={thClass} />
+                      <td className={cx(tdClass, 'text-right tabular-nums', lowStock ? 'text-danger' : 'text-ink-2')}>{p.stockQty ?? <span className="text-muted">não controla</span>}</td>
+                      {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums text-ink-2')}>{p.soldLast30 ?? 0}</td>}
+                      <td className={cx(tdClass, 'text-right')}>{canWrite && <RowMenu label={`Ações de ${p.name}`} actions={rowActions(p)} />}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {list.map((p) => {
-                      const m = marginPct(p.costCents, p.priceCents);
-                      const low = p.stockQty !== null && p.minStock !== null && p.stockQty <= p.minStock;
-                      return (
-                        <Fragment key={p.id}>
-                          <tr className={cx(!p.active && 'opacity-50')}>
-                            <td className={cx(tdClass, 'max-w-70 truncate text-ink')} title={p.notes ?? p.name}>
-                              <span className="inline-flex items-center gap-1.5">
-                                {p.name}
-                                {p.size && <span className="text-xs text-muted">{p.size}</span>}
-                                {p.needsReview && <Pill tone="warn">conferir</Pill>}
-                                <PromoPill p={p} />
-                              </span>
-                            </td>
-                            {tab === 'product' && <td className={cx(tdClass, 'text-ink-2')}>{p.brand ?? '—'}</td>}
-                            <td className={cx(tdClass, 'text-ink-2')}>{p.category ?? '—'}</td>
-                            <td className={cx(tdClass, 'text-right tabular-nums')}>{p.costCents !== null ? formatBRL(p.costCents) : <span className="text-warn">—</span>}</td>
-                            {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums')}>{p.priceCents !== null ? formatBRL(p.priceCents) : '—'}</td>}
-                            {tab === 'product' && (
-                              <td className={cx(tdClass, 'text-right tabular-nums', m !== null && m < 20 ? 'text-warn' : 'text-ink-2')}>{m !== null ? `${m.toLocaleString('pt-BR')}%` : '—'}</td>
-                            )}
-                            <td className={cx(tdClass, 'text-right tabular-nums', low ? 'text-danger' : 'text-ink-2')}>{p.stockQty ?? <span className="text-muted">não controla</span>}</td>
-                            {tab === 'product' && <td className={cx(tdClass, 'text-right tabular-nums text-ink-2')}>{p.soldLast30 ?? 0}</td>}
-                            <td className={cx(tdClass, 'text-right')}>
-                              {canWrite && (
-                                <RowMenu
-                                  label={`Ações de ${p.name}`}
-                                  actions={[
-                                    {
-                                      label: 'Lançar estoque',
-                                      onSelect: () => setStocking(p),
-                                    },
-                                    {
-                                      label: 'Editar',
-                                      onSelect: () => setEditing(p),
-                                    },
-                                    { label: 'Juntar com outro…', onSelect: () => setMerging(p), hidden: p.kind === 'kit' },
-                                  ]}
-                                />
-                              )}
-                            </td>
-                          </tr>
-                        </Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <Empty>{ofTab.length ? 'Nenhum item com esse filtro.' : 'Nada cadastrado aqui ainda.'}</Empty>
-            )}
-          </Card>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="px-3 pt-1 pb-3 text-xs text-muted">{list.length} item(ns)</p>
+          </div>
         </>
       )}
     </>

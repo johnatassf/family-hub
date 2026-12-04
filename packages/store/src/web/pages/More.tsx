@@ -26,14 +26,14 @@ function Tile({ to, title, sub, badge, icon: I }: { to: string; title: string; s
 
 /** Celular: tudo que não cabe no menu inferior, com um resumo de cada área. */
 export function More() {
-  const { api, key, business } = useBiz();
+  const { api, key } = useBiz();
   const month = todayBR().slice(0, 7);
   // Mesma chave do Início: aproveita os dados que já vieram.
   const d = useQuery({ queryKey: [...key, 'dashboard', month], queryFn: () => api.dashboard(month) }).data;
   return (
     <>
-      <PageHeader eyebrow={business.name} title="Mais" />
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      <PageHeader title="Mais" />
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
         <Tile icon={Receipt} to="/loja/vendas" title="Vendas" sub={d ? `${d.sales.count} no mês · ${formatBRL(d.sales.revenueCents)}` : 'Lista por dia, recibo e cancelamento'} />
         <Tile
           icon={HandCoins}

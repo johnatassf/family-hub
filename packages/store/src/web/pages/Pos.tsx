@@ -6,6 +6,7 @@ import { type CatalogOffer, KIND_LABEL, PAYMENT_LABEL, PAYMENT_METHODS, type Pay
 import { addDays, todayBR } from '../api';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
+import { CustomerPicker } from '../customerPicker';
 import { Chips } from '../menu';
 import { OfferBadge, OfferInfo, OfferPrice, searchOffers, useOffers } from '../offers';
 
@@ -23,7 +24,7 @@ interface CartLine {
   code: string | null;
 }
 
-const SECTION = 'mt-5 mb-2 text-xs font-semibold tracking-wide text-muted uppercase';
+const SECTION = 'mt-4 mb-2 text-xs font-semibold tracking-wide text-muted uppercase first:mt-0';
 
 const fold = (s: string) => s.normalize('NFKD').replace(/\p{Mn}/gu, '').toLowerCase();
 
@@ -239,7 +240,7 @@ export function Pos() {
 
   return (
     <>
-      <PageHeader eyebrow={business.name} title="Nova venda" description="Toque nos produtos, depois em “Cobrar”. Fiado fica em “A receber”." />
+      <PageHeader title="Nova venda" description="Toque nos produtos, depois em “Cobrar”. Fiado fica em “A receber”." />
       {done && (
         <Notice tone="success" onClose={() => setDone(null)}>
           {done.id && (
@@ -263,7 +264,7 @@ export function Pos() {
       )}
       {finish.isError && <Notice tone="error">{errorMessage(finish.error)}</Notice>}
 
-      <div className="grid gap-5 xl:grid-cols-[1fr_28rem]">
+      <div className="grid gap-4 xl:grid-cols-[1fr_28rem] xl:items-start">
         <Card title="Estoque e revista" actions={<Button size="sm" variant="outline" onClick={() => setLoose({ description: '', price: '' })}>+ Item avulso</Button>}>
           <Input type="search" className="min-h-11 w-full" placeholder="Buscar por nome, marca ou código…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar produto" />
           {brands.length > 1 && (
@@ -287,7 +288,7 @@ export function Pos() {
               />
             </div>
           )}
-          {!search && <p className="mt-3 text-xs text-muted">Primeiro o que tem no estoque (os mais vendidos antes), depois as promoções da revista em vigor.</p>}
+          {!search && <p className="mt-2 text-xs text-muted">Primeiro o que tem no estoque (os mais vendidos antes), depois as promoções da revista em vigor.</p>}
           {loose && (
             <form
               className="mt-3 flex flex-wrap items-end gap-2 rounded-lg border border-line p-3"
@@ -315,6 +316,7 @@ export function Pos() {
               </Button>
             </form>
           )}
+          <div className="-mx-1 mt-3 h-[55vh] min-h-72 overflow-y-auto px-1 pb-1 xl:h-[calc(100dvh-19rem)] xl:min-h-96">
           {results.inStock.length > 0 && <p className={SECTION}>No estoque</p>}
           <ul className="grid gap-2 sm:grid-cols-2">
             {results.inStock.map((p) => productCard(p))}
@@ -344,11 +346,12 @@ export function Pos() {
           {!results.inStock.length && !results.others.length && !offerResults.length && (
             <Empty>{sellable.length || offers.all.length ? 'Nada encontrado.' : 'Cadastre produtos em “Produtos e kits”, ou use “Item avulso”.'}</Empty>
           )}
+          </div>
         </Card>
 
 
         {/* Celular: folha que sobe da barra "Cobrar". Computador (xl): coluna fixa ao lado dos produtos. */}
-        <div className={cx(sheet ? 'fixed inset-0 z-50 flex flex-col justify-end xl:static xl:z-auto xl:block' : 'hidden xl:block')}>
+        <div className={cx(sheet ? 'fixed inset-0 z-50 flex flex-col justify-end xl:static xl:z-auto xl:block' : 'hidden xl:sticky xl:top-6 xl:block')}>
           {sheet && <button type="button" aria-label="Fechar carrinho" onClick={() => setSheet(false)} className="absolute inset-0 bg-black/40 xl:hidden" />}
           <div
             role={sheet ? 'dialog' : undefined}
@@ -447,15 +450,9 @@ export function Pos() {
                 </div>
               ) : (
                 <div className="flex gap-2">
-                  <Select className="w-full" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-                    <option value="">Sem cliente (balcão)</option>
-                    {customers.data?.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                        {c.balanceCents > 0 ? ` (deve ${formatBRL(c.balanceCents)})` : ''}
-                      </option>
-                    ))}
-                  </Select>
+                  <div className="min-w-0 flex-1">
+                    <CustomerPicker customers={customers.data} value={customerId} onChange={setCustomerId} emptyLabel="Sem cliente (balcão)" showDebt />
+                  </div>
                   <Button size="sm" variant="outline" onClick={() => setNewCustomer({ name: '', phone: '' })}>
                     Novo
                   </Button>

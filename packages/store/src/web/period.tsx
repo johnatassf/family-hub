@@ -1,10 +1,11 @@
 // Escolha de período usada no Início, Clientes, Vendas e Relatórios: mês, mês passado, ciclo de uma marca ou datas livres.
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Input, Select, formatDate, formatMonth } from '@familia/ui';
+import { Button, CalendarDays, Input, cx, formatDate, formatMonth } from '@familia/ui';
 import { type Cycle, type Period, monthPeriod, previousPeriod } from '../shared';
-import { todayBR } from './api';
+import { addDays, todayBR } from './api';
 import { useBiz } from './context';
+import { Popover } from './menu';
 
 export interface PeriodChoice extends Period {
   /** month | prev | all | cycle:<id> | custom */
@@ -36,48 +37,107 @@ function relevantCycles(cycles: Cycle[], today: string) {
   return out.sort((a, b) => a.brand.localeCompare(b.brand, 'pt-BR') || b.startDate.localeCompare(a.startDate));
 }
 
-export function PeriodPicker({ value, onChange, allowAll = false }: { value: PeriodChoice | null; onChange: (p: PeriodChoice | null) => void; allowAll?: boolean }) {
+const customLabel = (p: Period) => `${formatDate(p.from)} a ${formatDate(p.to)}`;
+
+/**
+ * Botão de período com atalhos (todo o período, este mês, mês passado, últimos 90 dias, ciclos das marcas)
+ * e "de tal data a tal data". `allowAll` liga o "Todo o período" (valor null).
+ */
+export function PeriodPicker({
+  value,
+  onChange,
+  allowAll = false,
+  align = 'right',
+}: {
+  value: PeriodChoice | null;
+  onChange: (p: PeriodChoice | null) => void;
+  allowAll?: boolean;
+  /** De que lado do botão o painel abre no computador. */
+  align?: 'left' | 'right';
+}) {
   const cycles = useCycles();
   const today = todayBR();
-  const [custom, setCustom] = useState<Period>({ from: value?.from ?? monthPeriod(today.slice(0, 7)).from, to: value?.to ?? today });
+  const [custom, setCustom] = useState<Period>({ from: value?.from ?? addDays(today, -30), to: value?.to ?? today });
   const prev = previousPeriod(monthPeriod(today.slice(0, 7)));
   const options = relevantCycles(cycles, today);
-  const pick = (v: string) => {
-    if (v === 'all') return onChange(null);
-    if (v === 'month') return onChange(thisMonth());
-    if (v === 'prev') return onChange({ value: 'prev', label: formatMonth(prev.from.slice(0, 7)), ...prev });
-    if (v === 'custom') return onChange({ value: 'custom', label: `${formatDate(custom.from)} a ${formatDate(custom.to)}`, ...custom });
-    const c = cycles.find((x) => `cycle:${x.id}` === v);
-    if (c) onChange({ value: v, label: cycleLabel(c), from: c.startDate, to: c.endDate < today ? c.endDate : today, brand: c.brand });
-  };
-  const setDates = (p: Period) => {
-    setCustom(p);
-    if (p.from && p.to && p.from <= p.to) onChange({ value: 'custom', label: `${formatDate(p.from)} a ${formatDate(p.to)}`, ...p });
-  };
-  return (
-    <span className="flex flex-wrap items-center gap-2">
-      <Select aria-label="Período" value={value?.value ?? 'all'} onChange={(e) => pick(e.target.value)}>
-        {allowAll && <option value="all">Todo o período</option>}
-        <option value="month">Este mês</option>
-        <option value="prev">Mês passado</option>
-        {options.length > 0 && (
-          <optgroup label="Ciclos">
-            {options.map((c) => (
-              <option key={c.id} value={`cycle:${c.id}`}>
-                {cycleLabel(c)}
-                {c.startDate <= today && today <= c.endDate ? ' (atual)' : ''}
-              </option>
-            ))}
-          </optgroup>
-        )}
-        <option value="custom">Escolher datas…</option>
-      </Select>
-      {value?.value === 'custom' && (
-        <>
-          <Input type="date" aria-label="De" className="w-auto" value={custom.from} onChange={(e) => setDates({ ...custom, from: e.target.value })} />
-          <Input type="date" aria-label="Até" className="w-auto" value={custom.to} onChange={(e) => setDates({ ...custom, to: e.target.value })} />
-        </>
+  const current = value?.value ?? 'all';
+  const presets: { value: string; label: string; pick: () => PeriodChoice | null }[] = [
+    ...(allowAll ? [{ value: 'all', label: 'Todo o período', pick: () => null }] : []),
+    { value: 'month', label: 'Este mês', pick: thisMonth },
+    { value: 'prev', label: 'Mês passado', pick: () => ({ value: 'prev', label: formatMonth(prev.from.slice(0, 7)), ...prev }) },
+    { value: 'd90', label: 'Últimos 90 dias', pick: () => ({ value: 'd90', label: 'Últimos 90 dias', from: addDays(today, -89), to: today }) },
+  ];
+  const valid = !!custom.from && !!custom.to && custom.from <= custom.to;
+  const option = (key: string, label: string, on: boolean, onPick: () => void) => (
+    <button
+      key={key}
+      type="button"
+      aria-pressed={on}
+      onClick={onPick}
+      className={cx(
+        'min-h-9 rounded-lg border px-2.5 text-left text-[13px] font-semibold',
+        on ? 'border-accent bg-accent-soft text-accent' : 'border-line bg-card text-ink hover:border-line-strong hover:bg-card-2',
       )}
-    </span>
+    >
+      {label}
+    </button>
+  );
+  return (
+    <Popover
+      label="Escolher período"
+      align={align}
+      active={current !== 'all' && current !== 'month'}
+      button={
+        <>
+          <CalendarDays aria-hidden className="size-4" />
+          {value ? value.label : 'Todo o período'}
+        </>
+      }
+    >
+      {(close) => (
+        <div className="grid gap-3">
+          <div className="grid grid-cols-2 gap-1.5">
+            {presets.map((p) => option(p.value, p.label, current === p.value, () => (onChange(p.pick()), close())))}
+          </div>
+          {options.length > 0 && (
+            <div className="grid gap-1.5">
+              <span className="text-xs font-semibold text-ink-2">Ciclos</span>
+              <div className="grid max-h-36 grid-cols-2 gap-1.5 overflow-y-auto">
+                {options.map((c) =>
+                  option(c.id, `${cycleLabel(c)}${c.startDate <= today && today <= c.endDate ? ' · atual' : ''}`, current === `cycle:${c.id}`, () => {
+                    onChange({ value: `cycle:${c.id}`, label: cycleLabel(c), from: c.startDate, to: c.endDate < today ? c.endDate : today, brand: c.brand });
+                    close();
+                  }),
+                )}
+              </div>
+            </div>
+          )}
+          <form
+            className="grid gap-2 border-t border-line pt-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!valid) return;
+              onChange({ value: 'custom', label: customLabel(custom), ...custom });
+              close();
+            }}
+          >
+            <span className="text-xs font-semibold text-ink-2">De tal data a tal data</span>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="grid gap-1 text-[11px] text-muted">
+                De
+                <Input type="date" value={custom.from} max={custom.to || undefined} onChange={(e) => setCustom({ ...custom, from: e.target.value })} />
+              </label>
+              <label className="grid gap-1 text-[11px] text-muted">
+                Até
+                <Input type="date" value={custom.to} min={custom.from || undefined} onChange={(e) => setCustom({ ...custom, to: e.target.value })} />
+              </label>
+            </div>
+            <Button type="submit" size="sm" disabled={!valid}>
+              Aplicar
+            </Button>
+          </form>
+        </div>
+      )}
+    </Popover>
   );
 }

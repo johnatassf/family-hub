@@ -21,6 +21,7 @@ import { addDays, fileForAi, todayBR } from './api';
 import { BrandDot, brandOptions, useBrands } from './brands';
 import { useBiz } from './context';
 import { Chips } from './menu';
+import { CustomerPicker } from './customerPicker';
 import { Modal } from './modal';
 import { OfferBadge, OfferInfo, OfferPrice, searchOffers, useOffers } from './offers';
 
@@ -33,6 +34,7 @@ const fold = (s: string | null | undefined) =>
     .trim();
 
 export const STORE = 'loja';
+const STORE_OPTION = [{ id: STORE, name: 'Loja (repor o estoque)' }];
 
 // ---------- Novo pedido ----------
 
@@ -167,6 +169,7 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
     <Modal
       title="Novo pedido"
       wide
+      tall
       onClose={onClose}
       footer={
         <>
@@ -187,15 +190,9 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
           <Field label="Para quem">
             {newName === null ? (
               <div className="flex gap-2">
-                <Select className="w-full" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-                  <option value="">Escolha…</option>
-                  <option value={STORE}>Loja (repor o estoque)</option>
-                  {customers.data?.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </Select>
+                <div className="min-w-0 flex-1">
+                  <CustomerPicker customers={customers.data} value={customerId} onChange={setCustomerId} emptyLabel="Escolha a cliente…" extra={STORE_OPTION} />
+                </div>
                 <Button variant="outline" size="sm" onClick={() => setNewName('')}>
                   Nova
                 </Button>
@@ -242,7 +239,7 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
             </Button>
           </div>
           {found.length > 0 && (
-            <ul className="grid gap-1 rounded-xl border border-line p-1">
+            <ul className="grid max-h-64 gap-1 overflow-y-auto rounded-xl border border-line p-1">
               {found.map((p) => (
                 <li key={p.id}>
                   <button

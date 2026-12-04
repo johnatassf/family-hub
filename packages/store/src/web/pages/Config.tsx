@@ -33,8 +33,8 @@ export function Config() {
   const mode = useThemeMode();
   return (
     <>
-      <PageHeader eyebrow={business.name} title="Configurações" />
-      <div className="grid gap-5">
+      <PageHeader title="Configurações" description={business.name} />
+      <div className="grid gap-4">
         <BrandsCard />
         <CyclesCard />
         <RulesCard />

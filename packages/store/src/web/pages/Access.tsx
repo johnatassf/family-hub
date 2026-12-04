@@ -23,7 +23,7 @@ function DeleteBusinessCard() {
   });
   const matches = confirm.trim() === business.name.trim();
   return (
-    <Card title="Excluir loja" className="mt-5 border-danger/40">
+    <Card title="Excluir loja" className="mt-4 border-danger/40">
       <p className="text-sm text-muted">
         Apaga a loja <b className="text-ink">{business.name}</b> e tudo dela: produtos e kits, clientes, vendas, fiado e recebimentos, estoque, boletos e os
         acessos de quem ajuda. <b className="text-danger">Não dá para desfazer.</b>
@@ -70,13 +70,13 @@ export function Access({ embedded = false }: { embedded?: boolean }) {
   return (
     <>
       {embedded ? (
-        <h2 className="mt-8 mb-1 text-lg font-bold text-ink">Acesso à loja</h2>
+        <h2 className="mt-6 mb-1 text-lg font-bold text-ink">Acesso à loja</h2>
       ) : (
-        <PageHeader eyebrow={business.name} title="Acesso à loja" />
+        <PageHeader title="Acesso à loja" description={business.name} />
       )}
-      <p className="mb-4 text-sm text-muted">Os dados da loja são privados. Só as pessoas abaixo veem; a família não vê por padrão.</p>
+      <p className="mb-3 text-sm text-muted">Dados privados: só as pessoas abaixo veem (a família não vê por padrão).</p>
       {(members.isError || add.isError || remove.isError) && <Notice tone="error">{errorMessage(members.error ?? add.error ?? remove.error)}</Notice>}
-      <Card title="Quem tem acesso" className="mb-5">
+      <Card title="Quem tem acesso" className="mb-4">
         {members.isLoading ? (
           <Loading />
         ) : (

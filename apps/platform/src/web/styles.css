@@ -97,3 +97,11 @@ input[type='date'],
 input[type='checkbox'] {
   accent-color: var(--color-accent);
 }
+
+/* Abas e chips que rolam de lado sem mostrar a barrinha de rolagem. */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}

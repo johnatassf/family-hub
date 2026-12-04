@@ -2,7 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Button, Card, Empty, Input, Loading, Notice, PageHeader, Pill, Select, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, whatsappLink } from '@familia/ui';
+import { Button, Card, ChevronDown, Empty, FilterBar, Loading, Notice, PageHeader, Pill, Plus, SearchField, Select, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, whatsappLink } from '@familia/ui';
 import { type BrandOrder, ORDER_STATUS_LABEL, type OrderItem, type OrderStatus, formatBRL } from '../../shared';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
@@ -20,6 +20,8 @@ const TONE: Record<OrderStatus, 'neutral' | 'accent' | 'warn' | 'danger'> = {
   unavailable: 'danger',
   canceled: 'neutral',
 };
+
+const BOX = 'min-w-0 rounded-2xl border border-line bg-card px-4 py-3';
 
 const money = (i: OrderItem) => (i.unitPriceCents !== null ? formatBRL(i.qty * i.unitPriceCents) : 'a ver');
 
@@ -41,7 +43,7 @@ function ItemLine({ i, showCustomer = false, actions }: { i: OrderItem; showCust
 }
 
 export function Orders() {
-  const { api, key, canWrite, business } = useBiz();
+  const { api, key, canWrite } = useBiz();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const aba: Aba = ABAS.includes(params.get('aba') as Aba) ? (params.get('aba') as Aba) : 'clientes';
@@ -52,6 +54,7 @@ export function Orders() {
       replace: true,
     });
   const [search, setSearch] = useState('');
+  const [expanded, setExpanded] = useState<string | null>(null);
   const [placing, setPlacing] = useState<{
     brand: string;
     items: OrderItem[];
@@ -135,14 +138,21 @@ export function Orders() {
   return (
     <>
       <PageHeader
-        eyebrow={business.name}
         title="Pedidos"
-        description="Encomendas das clientes e da loja, do pedido à marca até a entrega."
-        actions={canWrite && <Button onClick={() => setCreating(true)}>+ Novo pedido</Button>}
+        description={items.data ? `${active.length} item(ns) em andamento${toDeliver.length ? ` · ${toDeliver.length} para entregar` : ''}` : undefined}
+        phoneActions={false}
+        actions={
+          canWrite && (
+            <Button className="h-10" onClick={() => setCreating(true)}>
+              <Plus aria-hidden className="size-4" strokeWidth={2.4} />
+              Novo pedido
+            </Button>
+          )
+        }
       />
       {error && <Notice tone="error">{errorMessage(error)}</Notice>}
 
-      <div className="mb-4 grid gap-3">
+      <div className="mb-4">
         <Tabs<Aba>
           label="Etapas do pedido"
           value={aba}
@@ -154,58 +164,89 @@ export function Orders() {
             { value: 'entregar', label: 'Entregar', count: toDeliver.length },
           ]}
         />
-        {aba !== 'marca' && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Input type="search" className="w-full sm:max-w-md" placeholder="Buscar item, cliente ou código" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar nos pedidos" />
-            {brandsIn.length > 1 && (
-              <Select aria-label="Marca" value={brand} onChange={(e) => (setBrand(e.target.value), setCycle(''))}>
-                <option value="">Todas as marcas</option>
-                {brandsIn.map((b) => (
-                  <option key={b}>{b}</option>
-                ))}
-              </Select>
-            )}
-            {cyclesIn.length > 0 && (
-              <Select aria-label="Ciclo" value={cycle} onChange={(e) => setCycle(e.target.value)}>
-                <option value="">Todos os ciclos</option>
-                {cyclesIn.map((c) => (
-                  <option key={c} value={c}>
-                    {/^\d+$/.test(c) ? `Ciclo ${c}` : c}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </div>
-        )}
       </div>
+      {aba !== 'marca' && (
+        <FilterBar
+          search={<SearchField value={search} onChange={setSearch} placeholder="Item, cliente ou código" label="Buscar nos pedidos" />}
+          active={(brand ? 1 : 0) + (cycle ? 1 : 0)}
+          filters={
+            (brandsIn.length > 1 || cyclesIn.length > 0) && (
+              <>
+                {brandsIn.length > 1 && (
+                  <Select aria-label="Marca" value={brand} onChange={(e) => (setBrand(e.target.value), setCycle(''))}>
+                    <option value="">Marca: todas</option>
+                    {brandsIn.map((b) => (
+                      <option key={b}>{b}</option>
+                    ))}
+                  </Select>
+                )}
+                {cyclesIn.length > 0 && (
+                  <Select aria-label="Ciclo" value={cycle} onChange={(e) => setCycle(e.target.value)}>
+                    <option value="">Ciclo: todos</option>
+                    {cyclesIn.map((c) => (
+                      <option key={c} value={c}>
+                        {/^\d+$/.test(c) ? `Ciclo ${c}` : c}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </>
+            )
+          }
+        />
+      )}
 
       {loading ? (
         <Loading />
       ) : aba === 'clientes' ? (
         customers.length ? (
-          <div className="grid gap-3 lg:grid-cols-2">
-            {customers.map((g) => (
-              <Card key={g.customerId ?? 'loja'}>
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="font-bold text-ink">
-                    {g.customerId ? (
-                      <Link to={`/loja/clientes/${g.customerId}?aba=pedidos`} className="hover:underline">
-                        {g.name}
-                      </Link>
-                    ) : (
-                      g.name
-                    )}
-                  </h2>
-                  <span className="text-sm text-muted tabular-nums">{formatBRL(g.items.reduce((a, i) => a + i.qty * (i.unitPriceCents ?? 0), 0))}</span>
-                </div>
-                <ul className="divide-y divide-line/70">
-                  {g.items.map((i) => (
-                    <ItemLine key={i.id} i={i} actions={itemActions(i)} />
-                  ))}
-                </ul>
-              </Card>
-            ))}
-          </div>
+          // Uma linha por cliente; clicar abre os itens dela.
+          <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+            {customers.map((g) => {
+              const id = g.customerId ?? 'loja';
+              const isOpen = expanded === id;
+              const counts = new Map<OrderStatus, number>();
+              for (const i of g.items) counts.set(i.status, (counts.get(i.status) ?? 0) + 1);
+              return (
+                <li key={id}>
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setExpanded(isOpen ? null : id)}
+                    className={cx('flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-card-2 lg:px-4', isOpen && 'bg-card-2')}
+                  >
+                    <ChevronDown aria-hidden className={cx('size-4 shrink-0 text-muted transition-transform', !isOpen && '-rotate-90')} />
+                    <span className="min-w-0 flex-1">
+                      <strong className="block truncate text-sm font-semibold text-ink">{g.name}</strong>
+                      <span className="block truncate text-xs text-muted">{g.items.map((i) => `${i.qty}× ${i.description}`).join(', ')}</span>
+                    </span>
+                    <span className="hidden flex-wrap justify-end gap-1 sm:flex">
+                      {[...counts].map(([st, n]) => (
+                        <Pill key={st} tone={TONE[st]}>
+                          {n} {ORDER_STATUS_LABEL[st].toLowerCase()}
+                        </Pill>
+                      ))}
+                    </span>
+                    <span className="w-24 shrink-0 text-right text-sm font-semibold text-ink tabular-nums">{formatBRL(g.items.reduce((a, i) => a + i.qty * (i.unitPriceCents ?? 0), 0))}</span>
+                  </button>
+                  {isOpen && (
+                    <div className="border-t border-line bg-card-2/50 px-3.5 pb-2 lg:px-4 lg:pl-11">
+                      <ul className="divide-y divide-line/70">
+                        {g.items.map((i) => (
+                          <ItemLine key={i.id} i={i} actions={itemActions(i)} />
+                        ))}
+                      </ul>
+                      {g.customerId && (
+                        <Link to={`/loja/clientes/${g.customerId}?aba=pedidos`} className="mt-1 inline-block text-xs font-semibold text-accent hover:underline">
+                          Abrir ficha
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         ) : (
           <Card>
             <Empty>Nenhuma encomenda em andamento. Use “+ Novo pedido” quando alguém pedir algo que você não tem.</Empty>
@@ -215,7 +256,7 @@ export function Orders() {
         byBrand.length ? (
           <div className="grid gap-3 lg:grid-cols-2">
             {byBrand.map(([brand, list]) => (
-              <Card key={brand}>
+              <section key={brand} className={BOX}>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <h2 className="flex items-center gap-2 font-bold text-ink">
                     <BrandDot brand={brand} /> {brand}
@@ -232,7 +273,7 @@ export function Orders() {
                     <ItemLine key={i.id} i={i} showCustomer actions={itemActions(i)} />
                   ))}
                 </ul>
-              </Card>
+              </section>
             ))}
           </div>
         ) : (
@@ -241,11 +282,11 @@ export function Orders() {
           </Card>
         )
       ) : aba === 'marca' ? (
-        <div className="grid gap-5">
+        <div className="grid gap-4">
           {placed.length ? (
             <div className="grid gap-3 lg:grid-cols-2">
               {placed.map((o) => (
-                <Card key={o.id}>
+                <section key={o.id} className={BOX}>
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <h2 className="flex items-center gap-2 font-bold text-ink">
@@ -280,7 +321,7 @@ export function Orders() {
                       <ItemLine key={i.id} i={i} showCustomer />
                     ))}
                   </ul>
-                </Card>
+                </section>
               ))}
             </div>
           ) : (
@@ -326,7 +367,7 @@ export function Orders() {
           {deliverGroups.map((g) => {
             const wa = whatsappLink(g.phone, arrivedMessage(g.name, g.items));
             return (
-              <Card key={g.customerId!}>
+              <section key={g.customerId!} className={BOX}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-bold text-ink">{g.name}</h2>
                   <div className="flex gap-2">
@@ -357,7 +398,7 @@ export function Orders() {
                     <ItemLine key={i.id} i={i} />
                   ))}
                 </ul>
-              </Card>
+              </section>
             );
           })}
         </div>

@@ -6,11 +6,14 @@ import {
   Card,
   Empty,
   Field,
+  FilterBar,
   Input,
   Loading,
   Notice,
   PageHeader,
   Pill,
+  Plus,
+  SearchField,
   Select,
   SortTh,
   centsToInput,
@@ -28,6 +31,7 @@ import {
 import { type Customer, ORDER_STATUS_LABEL, PAYMENT_LABEL, type PaymentMethod, type Sale, formatBRL } from '../../shared';
 import { todayBR } from '../api';
 import { useBiz } from '../context';
+import { DueTag } from '../due';
 import { Chips, RowMenu, Tabs } from '../menu';
 import { Modal } from '../modal';
 import { NewOrderModal } from '../orders';
@@ -153,6 +157,7 @@ function MergeCustomerModal({ customer, all, onDone }: { customer: Customer; all
   });
   return (
     <Modal
+      tall
       title={`Juntar “${customer.name}”`}
       onClose={() => onDone()}
       footer={
@@ -168,8 +173,8 @@ function MergeCustomerModal({ customer, all, onDone }: { customer: Customer; all
     >
       <div className="grid gap-3">
         <p className="text-sm text-ink-2">Use quando a mesma cliente tem duas fichas. Compras, fiado e pedidos passam para a escolhida; esta ficha some.</p>
-        <Input type="search" placeholder="Buscar a ficha certa…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar cliente" />
-        <ul className="grid max-h-72 gap-1 overflow-y-auto">
+        <SearchField value={search} onChange={setSearch} placeholder="Buscar a ficha certa…" label="Buscar cliente" className="flex-none" />
+        <ul className="grid h-72 content-start gap-1 overflow-y-auto">
           {options.map((c) => (
             <li key={c.id}>
               <button
@@ -228,9 +233,12 @@ function BrandShare({ sales }: { sales: Sale[] }) {
 type FichaTab = 'resumo' | 'whatsapp' | 'compras' | 'pedidos' | 'fiado' | 'reposicao' | 'favoritos';
 const TABS: FichaTab[] = ['resumo', 'whatsapp', 'compras', 'pedidos', 'fiado', 'reposicao', 'favoritos'];
 
+/** Lista compacta da ficha (pedidos, fiado, favoritos): linhas separadas por traço num só cartão. */
+const listClass = 'divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card';
+
 function Row({ k, v, tone }: { k: string; v: ReactNode; tone?: 'danger' | 'positive' }) {
   return (
-    <div className="flex justify-between gap-4 border-b border-line/70 py-2.5 text-sm">
+    <div className="flex justify-between gap-4 border-b border-line/70 py-2 text-sm">
       <span className="text-ink-2">{k}</span>
       <strong className={cx('text-right font-semibold', tone === 'danger' ? 'text-danger' : tone === 'positive' ? 'text-positive' : 'text-ink')}>{v}</strong>
     </div>
@@ -355,8 +363,8 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
       xl
       onClose={onClose}
       title={
-        <span className="flex min-w-0 items-center gap-3">
-          <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent-soft text-base font-bold text-accent">
+        <span className="flex min-w-0 items-center gap-2.5">
+          <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm font-bold text-accent">
             {initials(customer.name)}
           </span>
           <span className="min-w-0">
@@ -370,26 +378,27 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
         </span>
       }
     >
-      <div className="grid grid-cols-5 gap-2 pb-4">
+      {/* Ações da ficha: uma faixa só, que cabe no celular (5 colunas) e fica compacta no computador. */}
+      <div className={cx('grid gap-2 pb-3 sm:flex sm:flex-wrap', canWrite ? 'grid-cols-5' : 'grid-cols-1')}>
         {wa ? (
-          <a href={wa} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center rounded-xl bg-positive/15 text-xs font-semibold text-success-ink">
+          <a href={wa} target="_blank" rel="noreferrer" className="flex min-h-10 items-center justify-center rounded-lg bg-positive/15 text-xs font-semibold text-success-ink sm:px-4">
             WhatsApp
           </a>
         ) : (
-          <span className="flex min-h-11 items-center justify-center rounded-xl bg-card-2 text-xs text-muted">WhatsApp</span>
+          <span className="flex min-h-10 items-center justify-center rounded-lg bg-card-2 text-xs text-muted sm:px-4">WhatsApp</span>
         )}
         {canWrite ? (
           <>
-            <Link to={`/loja/vender?cliente=${customer.id}`} className="flex min-h-11 items-center justify-center rounded-xl bg-accent-soft text-xs font-semibold text-accent">
+            <Link to={`/loja/vender?cliente=${customer.id}`} className="flex min-h-10 items-center justify-center rounded-lg bg-accent-soft text-xs font-semibold text-accent sm:px-4">
               Venda
             </Link>
-            <button type="button" onClick={() => setOrdering(true)} className="min-h-11 rounded-xl bg-info/15 text-xs font-semibold text-info-ink">
+            <button type="button" onClick={() => setOrdering(true)} className="min-h-10 rounded-lg bg-info/15 text-xs font-semibold text-info-ink sm:px-4">
               Pedido
             </button>
-            <button type="button" onClick={() => setTab('fiado')} className="min-h-11 rounded-xl bg-warn/15 text-xs font-semibold text-warn-ink">
+            <button type="button" onClick={() => setTab('fiado')} className="min-h-10 rounded-lg bg-warn/15 text-xs font-semibold text-warn-ink sm:px-4">
               Receber
             </button>
-            <button type="button" onClick={() => setEditing(!editing)} className="min-h-11 rounded-xl bg-card-2 text-xs font-semibold text-ink">
+            <button type="button" onClick={() => setEditing(!editing)} className="min-h-10 rounded-lg bg-card-2 text-xs font-semibold text-ink sm:px-4">
               Editar
             </button>
           </>
@@ -418,7 +427,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
         />
       </div>
 
-      <div role="tabpanel" className="py-4">
+      <div role="tabpanel" className="py-3">
         {sales.isError && <Notice tone="error">{errorMessage(sales.error)}</Notice>}
         {sales.isLoading ? (
           <Loading />
@@ -448,12 +457,9 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
           <CustomerHistory sales={sales.data ?? []} orders={orders.data ?? []} onEdit={canWrite ? setEditingSale : undefined} />
         ) : tab === 'pedidos' ? (
           orders.data?.length ? (
-            <ul className="grid gap-2">
+            <ul className={listClass}>
               {orders.data.map((i) => (
-                <li
-                  key={i.id}
-                  className={cx('flex items-center justify-between gap-3 rounded-xl border border-line p-3 text-sm', (i.status === 'delivered' || i.status === 'canceled') && 'opacity-60')}
-                >
+                <li key={i.id} className={cx('flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm', (i.status === 'delivered' || i.status === 'canceled') && 'opacity-60')}>
                   <span className="min-w-0">
                     <span className="block truncate font-semibold text-ink">
                       {i.qty}× {i.description}
@@ -471,29 +477,28 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
           )
         ) : tab === 'fiado' ? (
           open.length ? (
-            <ul className="grid gap-2">
+            <ul className={listClass}>
               {open.map((s) => {
-                const late = s.dueDate !== null && s.dueDate < today;
                 return (
-                  <li key={s.id} className="rounded-xl border border-line p-3 text-sm">
+                  <li key={s.id} className="px-3.5 py-2.5 text-sm">
                     <div className="flex items-start justify-between gap-3">
-                      <span>
+                      <span className="min-w-0">
                         <span className="block font-semibold text-ink">Compra de {formatDate(s.date)}</span>
-                        <span className="text-xs text-muted">
+                        <span className="block truncate text-xs text-muted">
                           {formatBRL(s.totalCents)} · já pagou {formatBRL(s.paidCents)}
                         </span>
                       </span>
-                      <span className="text-right">
-                        <span className="block font-bold text-danger tabular-nums">{formatBRL(s.balanceCents)}</span>
-                        {s.dueDate && <Pill tone={late ? 'danger' : 'warn'}>{late ? `venceu ${formatDate(s.dueDate)}` : `vence ${formatDate(s.dueDate)}`}</Pill>}
+                      <span className="flex shrink-0 flex-col items-end gap-1">
+                        <span className="font-bold text-danger tabular-nums">{formatBRL(s.balanceCents)}</span>
+                        {s.dueDate && <DueTag due={s.dueDate} today={today} />}
                       </span>
                     </div>
-                    {s.payments.length > 0 && <p className="mt-2 text-xs text-muted">Pagamentos: {s.payments.map((p) => `${formatDate(p.date)} ${formatBRL(p.amountCents)}`).join(' · ')}</p>}
+                    {s.payments.length > 0 && <p className="mt-1 text-xs text-muted">Pagamentos: {s.payments.map((p) => `${formatDate(p.date)} ${formatBRL(p.amountCents)}`).join(' · ')}</p>}
                     {canWrite &&
                       (receiving === s.id ? (
                         <ReceiveInline sale={s} onDone={() => setReceiving(null)} />
                       ) : (
-                        <div className="mt-3 flex gap-2">
+                        <div className="mt-2 flex gap-2">
                           <Button size="sm" onClick={() => setReceiving(s.id)}>
                             Receber
                           </Button>
@@ -521,11 +526,11 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
             <Empty>Sem previsão ainda. Aparece depois das compras de produtos cadastrados (com duração ou categoria).</Empty>
           )
         ) : favorites.length ? (
-          <ul className="grid gap-2">
+          <ul className={listClass}>
             {favorites.map((f) => {
               const late = (daysSince(f.last) ?? 0) >= REPEAT_DAYS;
               return (
-                <li key={f.name} className="flex items-center justify-between gap-3 rounded-xl border border-line p-3 text-sm">
+                <li key={f.name} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm">
                   <span className="min-w-0">
                     <span className="block truncate font-semibold text-ink">{f.name}</span>
                     <span className="text-xs text-muted">
@@ -542,7 +547,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
         )}
       </div>
       {canWrite && (
-        <div className="border-t border-line pt-4 text-xs text-muted">
+        <div className="border-t border-line pt-3 text-xs text-muted">
           Para uma nova venda já com a cliente escolhida, use <b>Venda</b>.{' '}
           <button type="button" className="font-semibold text-accent hover:underline" onClick={() => navigate(`/loja/vender?cliente=${customer.id}`)}>
             Abrir venda
@@ -578,7 +583,7 @@ function tagsOf(c: Customer, month: string, goneDays: number) {
 }
 
 export function Customers() {
-  const { api, key, canWrite, business } = useBiz();
+  const { api, key, canWrite } = useBiz();
   const { cid } = useParams();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -646,205 +651,216 @@ export function Customers() {
   const th = { sort, onSort: setSort };
   const open = (id: string, extra = '') => navigate(`/loja/clientes/${id}${extra}`);
 
+  const owing = all.filter((c) => c.balanceCents > 0);
+  const count = (f: (c: Customer) => boolean) => all.filter(f).length;
+
   return (
     <>
-      <PageHeader eyebrow={business.name} title="Clientes" actions={canWrite && <Button onClick={() => setCreating(true)}>+ Novo cliente</Button>} />
+      <PageHeader
+        title="Clientes"
+        description={
+          customers.data
+            ? `${all.length} cliente(s)${owing.length ? ` · ${owing.length} devendo ${formatBRL(owing.reduce((a, c) => a + c.balanceCents, 0))}` : ''}`
+            : undefined
+        }
+        phoneActions={false}
+        actions={
+          canWrite && (
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-ink hover:brightness-110"
+            >
+              <Plus aria-hidden className="size-4" strokeWidth={2.4} />
+              Novo cliente
+            </button>
+          )
+        }
+      />
       {customers.isError && <Notice tone="error">{errorMessage(customers.error)}</Notice>}
       {creating && <CustomerForm onDone={(id) => (setCreating(false), id && open(id))} />}
       {mergingFrom && <MergeCustomerModal customer={mergingFrom} all={all} onDone={() => setMergingFrom(null)} />}
 
-      <div className="grid items-start gap-5">
-        <div className="min-w-0">
-          <div className="mb-3 grid gap-3">
-            <Input
-              type="search"
-              placeholder="Buscar por nome ou telefone"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Buscar cliente"
-              className="w-full min-h-11 sm:max-w-md"
-            />
-            <Chips<Filter>
-              label="Filtrar clientes"
-              value={filter}
-              onChange={pickFilter}
-              options={[
-                { value: 'todos', label: 'Todos' },
-                { value: 'compram', label: 'Mais compram' },
-                { value: 'devem', label: 'Devem' },
-                { value: 'aniversario', label: 'Aniversário no mês' },
-                { value: 'sumidos', label: 'Sumidos' },
-              ]}
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <PeriodPicker allowAll value={period} onChange={(p) => (setPeriod(p), p && setSort({ key: 'period', dir: 'desc' }))} />
-              <Select aria-label="Marca" value={brand} onChange={(e) => (setBrand(e.target.value), e.target.value && setSort({ key: 'period', dir: 'desc' }))}>
-                <option value="">Todas as marcas</option>
-                {brands.active.map((b) => (
-                  <option key={b.id}>{b.name}</option>
-                ))}
-              </Select>
-              {scoped && inPeriod.data && (
-                <span className="text-xs text-muted">
-                  Só quem comprou{period ? ` em ${period.label}` : ''}
-                  {brand ? ` de ${brand}` : ''}.
-                </span>
-              )}
-            </div>
-          </div>
+      <FilterBar
+        search={<SearchField value={search} onChange={setSearch} placeholder="Nome, telefone ou observação" label="Buscar cliente" />}
+        active={(period ? 1 : 0) + (brand ? 1 : 0)}
+        filters={
+          <>
+            <PeriodPicker allowAll value={period} onChange={(p) => (setPeriod(p), p && setSort({ key: 'period', dir: 'desc' }))} />
+            <Select aria-label="Marca" value={brand} onChange={(e) => (setBrand(e.target.value), e.target.value && setSort({ key: 'period', dir: 'desc' }))}>
+              <option value="">Todas as marcas</option>
+              {brands.active.map((b) => (
+                <option key={b.id}>{b.name}</option>
+              ))}
+            </Select>
+          </>
+        }
+        chips={
+          <Chips<Filter>
+            label="Filtrar clientes"
+            value={filter}
+            onChange={pickFilter}
+            options={[
+              { value: 'todos', label: 'Todos', count: customers.data ? all.length : undefined },
+              { value: 'compram', label: 'Mais compram' },
+              { value: 'devem', label: 'Devem', count: customers.data ? owing.length : undefined },
+              { value: 'aniversario', label: 'Aniversário no mês', count: customers.data ? count((c) => c.birthday?.startsWith(month.slice(5)) ?? false) : undefined },
+              { value: 'sumidos', label: 'Sumidos', count: customers.data ? count((c) => (daysSince(c.lastPurchase) ?? 0) > goneDays) : undefined },
+            ]}
+          />
+        }
+      >
+        {scoped && inPeriod.data && (
+          <p className="px-0.5 text-xs text-muted">
+            Só quem comprou{period ? ` em ${period.label}` : ''}
+            {brand ? ` de ${brand}` : ''}.
+          </p>
+        )}
+      </FilterBar>
 
-          {customers.isLoading ? (
-            <Loading />
-          ) : !list.length ? (
-            <Card>
-              <Empty>{search || filter !== 'todos' ? 'Nenhum cliente com esse filtro.' : 'Nenhum cliente ainda.'}</Empty>
-            </Card>
-          ) : (
-            <>
-              {/* Celular: cartões. */}
-              <ul className="grid gap-2 lg:hidden">
-                {list.map((c) => (
-                  <li key={c.id}>
-                    <Link to={`/loja/clientes/${c.id}`} className="flex items-start gap-3 rounded-2xl border border-line bg-card p-3.5 hover:border-accent">
-                      <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm font-bold text-accent">
-                        {initials(c.name)}
-                      </span>
-                      <span className="grid min-w-0 flex-1 gap-1">
-                        <span className="flex justify-between gap-2">
-                          <strong className="truncate text-[15px] text-ink">{c.name}</strong>
-                          <strong className="text-[15px] text-ink tabular-nums">{formatBRL(scoped ? (periodOf.get(c.id)?.periodSpentCents ?? 0) : c.totalSpentCents)}</strong>
-                        </span>
-                        <span className="text-xs text-muted">Última compra {ago(c.lastPurchase)}</span>
-                        {tagsOf(c, month, goneDays).length > 0 && (
-                          <span className="flex flex-wrap gap-1.5">
-                            {tagsOf(c, month, goneDays).map((t) => (
-                              <Pill key={t.label} tone={t.tone}>
-                                {t.label}
-                              </Pill>
-                            ))}
+      {customers.isLoading ? (
+        <Loading />
+      ) : !list.length ? (
+        <Card>
+          <Empty>{search || filter !== 'todos' || scoped ? 'Nenhum cliente com esse filtro.' : 'Nenhum cliente ainda.'}</Empty>
+        </Card>
+      ) : (
+        <>
+          {/* Celular: linhas compactas; tocar abre a ficha. */}
+          <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card lg:hidden">
+            {list.map((c) => {
+              const notes = tagsOf(c, month, goneDays).filter((t) => t.tone !== 'warn');
+              return (
+                <li key={c.id}>
+                  <Link to={`/loja/clientes/${c.id}`} className="flex items-center gap-3 px-3.5 py-2.5 hover:bg-card-2">
+                    <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-xs font-bold text-accent">
+                      {initials(c.name)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <strong className="block truncate text-sm font-semibold text-ink">{c.name}</strong>
+                      <span className="block truncate text-xs text-muted">{[`Última compra ${ago(c.lastPurchase)}`, ...notes.map((t) => t.label)].join(' · ')}</span>
+                    </span>
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <strong className="text-sm text-ink tabular-nums">{formatBRL(scoped ? (periodOf.get(c.id)?.periodSpentCents ?? 0) : c.totalSpentCents)}</strong>
+                      {c.balanceCents > 0 && <Pill tone="warn">Deve {formatBRL(c.balanceCents)}</Pill>}
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+
+          {/* Computador: tabela com menu ⋯; a ficha abre numa janela. */}
+          <div className="hidden overflow-x-auto rounded-2xl border border-line bg-card px-2 lg:block">
+            <table className={tableClass}>
+              <thead>
+                <tr>
+                  <SortTh k="name" {...th}>
+                    Cliente
+                  </SortTh>
+                  {scoped && (
+                    <SortTh k="period" {...th} first="desc" align="right">
+                      No período
+                    </SortTh>
+                  )}
+                  <SortTh k="spent" {...th} first="desc" align="right">
+                    Já comprou
+                  </SortTh>
+                  <SortTh k="balance" {...th} first="desc" align="right">
+                    Deve
+                  </SortTh>
+                  <SortTh k="last" {...th} first="desc">
+                    Última compra
+                  </SortTh>
+                  <th className={thClass}>Situação</th>
+                  <th className={thClass}>
+                    <span className="sr-only">Ações</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((c) => {
+                  const wa = whatsappLink(c.phone, `Oi, ${c.name.split(' ')[0]}! `);
+                  return (
+                    <tr key={c.id} className={cx(c.id === cid && 'bg-accent-soft/50')}>
+                      <td className={tdClass}>
+                        <button type="button" onClick={() => open(c.id)} className="flex items-center gap-2.5 text-left">
+                          <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-xs font-bold text-accent">
+                            {initials(c.name)}
                           </span>
-                        )}
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
+                          <span>
+                            <span className="block font-semibold text-ink hover:underline">{c.name}</span>
+                            <span className="text-xs text-muted">{c.phone ?? '—'}</span>
+                          </span>
+                        </button>
+                      </td>
+                      {scoped && (
+                        <td className={cx(tdClass, 'text-right font-semibold tabular-nums')}>
+                          {formatBRL(periodOf.get(c.id)?.periodSpentCents ?? 0)}
+                          <span className="block text-xs font-normal text-muted">{periodOf.get(c.id)?.periodItems ?? 0} un.</span>
+                        </td>
+                      )}
+                      <td className={cx(tdClass, 'text-right tabular-nums')}>{formatBRL(c.totalSpentCents)}</td>
+                      <td className={cx(tdClass, 'text-right tabular-nums', c.balanceCents > 0 ? 'font-semibold text-danger' : 'text-muted')}>
+                        {c.balanceCents > 0 ? formatBRL(c.balanceCents) : '—'}
+                      </td>
+                      <td className={cx(tdClass, 'text-ink-2')}>{c.lastPurchase ? `${formatDate(c.lastPurchase)} · ${ago(c.lastPurchase)}` : '—'}</td>
+                      <td className={tdClass}>
+                        <span className="flex flex-wrap gap-1">
+                          {tagsOf(c, month, goneDays).map((t) => (
+                            <Pill key={t.label} tone={t.tone}>
+                              {t.label}
+                            </Pill>
+                          ))}
+                        </span>
+                      </td>
+                      <td className={cx(tdClass, 'text-right')}>
+                        <RowMenu
+                          label={`Ações de ${c.name}`}
+                          actions={[
+                            {
+                              label: 'Ver ficha',
+                              onSelect: () => open(c.id),
+                            },
+                            {
+                              label: 'Mandar WhatsApp',
+                              href: wa ?? undefined,
+                              hidden: !wa,
+                            },
+                            {
+                              label: 'Nova venda',
+                              to: `/loja/vender?cliente=${c.id}`,
+                              hidden: !canWrite,
+                            },
+                            {
+                              label: 'Receber fiado',
+                              onSelect: () => open(c.id, '?aba=fiado'),
+                              hidden: !canWrite || c.balanceCents <= 0,
+                            },
+                            {
+                              label: 'Editar',
+                              onSelect: () => open(c.id, '?editar=1'),
+                              hidden: !canWrite,
+                            },
+                            {
+                              label: 'Juntar com outra…',
+                              onSelect: () => setMergingFrom(c),
+                              hidden: !canWrite,
+                            },
+                          ]}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="px-3 pt-1 pb-3 text-xs text-muted">{list.length} cliente(s) · clique no nome para abrir a ficha.</p>
+          </div>
+        </>
+      )}
 
-              {/* Computador: tabela com menu ⋯; a ficha abre ao lado. */}
-              <Card className="hidden lg:block">
-                <div className="-mx-2 overflow-x-auto px-2">
-                  <table className={tableClass}>
-                    <thead>
-                      <tr>
-                        <SortTh k="name" {...th}>
-                          Cliente
-                        </SortTh>
-                        {scoped && (
-                          <SortTh k="period" {...th} first="desc" align="right">
-                            No período
-                          </SortTh>
-                        )}
-                        <SortTh k="spent" {...th} first="desc" align="right">
-                          Já comprou
-                        </SortTh>
-                        <SortTh k="balance" {...th} first="desc" align="right">
-                          Deve
-                        </SortTh>
-                        <SortTh k="last" {...th} first="desc">
-                          Última compra
-                        </SortTh>
-                        <th className={thClass}>Situação</th>
-                        <th className={thClass}>
-                          <span className="sr-only">Ações</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {list.map((c) => {
-                        const wa = whatsappLink(c.phone, `Oi, ${c.name.split(' ')[0]}! `);
-                        return (
-                          <tr key={c.id} className={cx(c.id === cid && 'bg-accent-soft/50')}>
-                            <td className={tdClass}>
-                              <button type="button" onClick={() => open(c.id)} className="flex items-center gap-2.5 text-left">
-                                <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-xs font-bold text-accent">
-                                  {initials(c.name)}
-                                </span>
-                                <span>
-                                  <span className="block font-semibold text-ink hover:underline">{c.name}</span>
-                                  <span className="text-xs text-muted">{c.phone ?? '—'}</span>
-                                </span>
-                              </button>
-                            </td>
-                            {scoped && (
-                              <td className={cx(tdClass, 'text-right font-semibold tabular-nums')}>
-                                {formatBRL(periodOf.get(c.id)?.periodSpentCents ?? 0)}
-                                <span className="block text-xs font-normal text-muted">{periodOf.get(c.id)?.periodItems ?? 0} un.</span>
-                              </td>
-                            )}
-                            <td className={cx(tdClass, 'text-right tabular-nums')}>{formatBRL(c.totalSpentCents)}</td>
-                            <td className={cx(tdClass, 'text-right tabular-nums', c.balanceCents > 0 ? 'font-semibold text-danger' : 'text-muted')}>
-                              {c.balanceCents > 0 ? formatBRL(c.balanceCents) : '—'}
-                            </td>
-                            <td className={cx(tdClass, 'text-ink-2')}>{c.lastPurchase ? `${formatDate(c.lastPurchase)} · ${ago(c.lastPurchase)}` : '—'}</td>
-                            <td className={tdClass}>
-                              <span className="flex flex-wrap gap-1">
-                                {tagsOf(c, month, goneDays).map((t) => (
-                                  <Pill key={t.label} tone={t.tone}>
-                                    {t.label}
-                                  </Pill>
-                                ))}
-                              </span>
-                            </td>
-                            <td className={cx(tdClass, 'text-right')}>
-                              <RowMenu
-                                label={`Ações de ${c.name}`}
-                                actions={[
-                                  {
-                                    label: 'Ver ficha',
-                                    onSelect: () => open(c.id),
-                                  },
-                                  {
-                                    label: 'Mandar WhatsApp',
-                                    href: wa ?? undefined,
-                                    hidden: !wa,
-                                  },
-                                  {
-                                    label: 'Nova venda',
-                                    to: `/loja/vender?cliente=${c.id}`,
-                                    hidden: !canWrite,
-                                  },
-                                  {
-                                    label: 'Receber fiado',
-                                    onSelect: () => open(c.id, '?aba=fiado'),
-                                    hidden: !canWrite || c.balanceCents <= 0,
-                                  },
-                                  {
-                                    label: 'Editar',
-                                    onSelect: () => open(c.id, '?editar=1'),
-                                    hidden: !canWrite,
-                                  },
-                                  {
-                                    label: 'Juntar com outra…',
-                                    onSelect: () => setMergingFrom(c),
-                                    hidden: !canWrite,
-                                  },
-                                ]}
-                              />
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                <p className="mt-3 text-xs text-muted">{list.length} cliente(s) · clique no nome para abrir a ficha.</p>
-              </Card>
-            </>
-          )}
-        </div>
-
-        {selected && <Ficha key={selected.id} customer={selected} all={all} onClose={() => navigate('/loja/clientes')} />}
-      </div>
+      {selected && <Ficha key={selected.id} customer={selected} all={all} onClose={() => navigate('/loja/clientes')} />}
     </>
   );
 }

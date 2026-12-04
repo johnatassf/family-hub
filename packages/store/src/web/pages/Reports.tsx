@@ -1,8 +1,8 @@
 // Relatórios (#13): o que vendeu (produto, marca, categoria), quem comprou o quê e o estoque parado. Tudo exporta em CSV.
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Link } from 'react-router';
-import { Button, Card, Empty, Input, Loading, Notice, PageHeader, Select, SortTh, StatTile, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, useSort } from '@familia/ui';
+import { Card, Empty, FileText, FilterBar, Loading, Notice, PageHeader, SearchField, Select, SortTh, StatTile, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, useSort } from '@familia/ui';
 import { type ReportRow, type StoreReports, formatBRL, reportMargin, toCsv } from '../../shared';
 import { BrandDot, NO_BRAND, useBrands } from '../brands';
 import { useBiz } from '../context';
@@ -44,7 +44,18 @@ function csvFor(aba: Aba, r: StoreReports) {
 
 type GroupRow = { name: string; qty: number; revenueCents: number; profitCents: number; costedRevenueCents: number; brand?: string | null };
 
-/** Tabela de grupo (produto, marca ou categoria). Celular: cartões. */
+const listClass = 'divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card';
+const tableBox = 'overflow-x-auto rounded-2xl border border-line bg-card px-2';
+
+function EmptyCard({ children }: { children: ReactNode }) {
+  return (
+    <Card>
+      <Empty>{children}</Empty>
+    </Card>
+  );
+}
+
+/** Tabela de grupo (produto, marca ou categoria). Celular: linhas compactas. */
 function GroupTable({ rows, label, withBrand }: { rows: GroupRow[]; label: string; withBrand?: boolean }) {
   const { sorted, sort, setSort } = useSort<GroupRow, 'name' | 'qty' | 'revenue' | 'profit' | 'margin'>(
     rows,
@@ -52,24 +63,24 @@ function GroupTable({ rows, label, withBrand }: { rows: GroupRow[]; label: strin
     { key: 'revenue', dir: 'desc' },
   );
   const th = { sort, onSort: setSort };
-  if (!rows.length) return <Empty>Sem vendas no período.</Empty>;
+  if (!rows.length) return <EmptyCard>Sem vendas no período.</EmptyCard>;
   return (
     <>
-      <ul className="grid gap-2 lg:hidden">
+      <ul className={cx(listClass, 'lg:hidden')}>
         {sorted.map((r) => (
-          <li key={`${r.name}-${r.brand ?? ''}`} className="flex items-center gap-3 rounded-2xl border border-line bg-card p-3.5">
+          <li key={`${r.name}-${r.brand ?? ''}`} className="flex items-center gap-3 px-3.5 py-2.5">
             {withBrand && <BrandDot brand={r.brand} />}
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-semibold text-ink">{r.name}</span>
-              <span className="text-xs text-muted">
+              <strong className="block truncate text-sm font-semibold text-ink">{r.name}</strong>
+              <span className="block truncate text-xs text-muted">
                 {r.qty} un. · lucro {formatBRL(r.profitCents)} · margem {pct(reportMargin(r))}
               </span>
             </span>
-            <strong className="text-ink tabular-nums">{formatBRL(r.revenueCents)}</strong>
+            <strong className="shrink-0 text-sm text-ink tabular-nums">{formatBRL(r.revenueCents)}</strong>
           </li>
         ))}
       </ul>
-      <div className="-mx-2 hidden overflow-x-auto px-2 lg:block">
+      <div className={cx(tableBox, 'hidden lg:block')}>
         <table className={tableClass}>
           <thead>
             <tr>
@@ -117,7 +128,7 @@ function GroupTable({ rows, label, withBrand }: { rows: GroupRow[]; label: strin
             })}
           </tbody>
         </table>
-        <p className="mt-2 text-xs text-muted">* margem só sobre o que tem custo cadastrado.</p>
+        <p className="px-3 pt-1 pb-3 text-xs text-muted">* margem só sobre o que tem custo cadastrado.</p>
       </div>
     </>
   );
@@ -128,25 +139,27 @@ function CustomerTable({ rows }: { rows: StoreReports['customerProducts'] }) {
   const list = rows.filter((r) => matchesSearch(search, r.customerName, r.name, r.brand));
   return (
     <>
-      <Input type="search" className="mb-3 w-full sm:max-w-md" placeholder="Buscar cliente ou produto" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar" />
+      <FilterBar search={<SearchField value={search} onChange={setSearch} placeholder="Cliente ou produto" label="Buscar cliente ou produto" />} />
       {!list.length ? (
-        <Empty>Nada no período.</Empty>
+        <EmptyCard>Nada no período.</EmptyCard>
       ) : (
         <>
-          <ul className="grid gap-2 lg:hidden">
+          <ul className={cx(listClass, 'lg:hidden')}>
             {list.slice(0, 300).map((r) => (
-              <li key={`${r.customerId}-${r.productId ?? r.name}`} className="rounded-2xl border border-line bg-card p-3.5 text-sm">
-                <Link to={`/loja/clientes/${r.customerId}`} className="font-semibold text-ink hover:underline">
-                  {r.customerName}
+              <li key={`${r.customerId}-${r.productId ?? r.name}`}>
+                <Link to={`/loja/clientes/${r.customerId}`} className="flex items-center gap-3 px-3.5 py-2.5 hover:bg-card-2">
+                  <span className="min-w-0 flex-1">
+                    <strong className="block truncate text-sm font-semibold text-ink">{r.customerName}</strong>
+                    <span className="block truncate text-xs text-muted">
+                      {r.qty}× {r.name} · {r.times} compra(s)
+                    </span>
+                  </span>
+                  <strong className="shrink-0 text-sm text-ink tabular-nums">{formatBRL(r.revenueCents)}</strong>
                 </Link>
-                <span className="block text-ink-2">
-                  {r.qty}× {r.name} · {formatBRL(r.revenueCents)}
-                </span>
-                <span className="text-xs text-muted">{r.times} compra(s)</span>
               </li>
             ))}
           </ul>
-          <div className="-mx-2 hidden overflow-x-auto px-2 lg:block">
+          <div className={cx(tableBox, 'hidden lg:block')}>
             <table className={tableClass}>
               <thead>
                 <tr>
@@ -183,24 +196,24 @@ function CustomerTable({ rows }: { rows: StoreReports['customerProducts'] }) {
 }
 
 function StaleTable({ rows, days }: { rows: StoreReports['staleStock']; days: number }) {
-  if (!rows.length) return <Empty>Nenhum produto com estoque parado há mais de {days} dias.</Empty>;
+  if (!rows.length) return <EmptyCard>Nenhum produto com estoque parado há mais de {days} dias.</EmptyCard>;
   return (
     <>
-      <ul className="grid gap-2 lg:hidden">
+      <ul className={cx(listClass, 'lg:hidden')}>
         {rows.map((r) => (
-          <li key={r.productId} className="flex items-center gap-3 rounded-2xl border border-line bg-card p-3.5 text-sm">
+          <li key={r.productId} className="flex items-center gap-3 px-3.5 py-2.5">
             <BrandDot brand={r.brand} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-semibold text-ink">{r.name}</span>
-              <span className="text-xs text-muted">
+              <strong className="block truncate text-sm font-semibold text-ink">{r.name}</strong>
+              <span className="block truncate text-xs text-muted">
                 {r.stockQty} un. · {r.lastSale ? `última venda ${formatDate(r.lastSale)} (${r.days} dias)` : 'nunca vendeu'}
               </span>
             </span>
-            <strong className="tabular-nums">{formatBRL(r.valueCents)}</strong>
+            <strong className="shrink-0 text-sm text-ink tabular-nums">{r.costCents === null ? <span className="text-xs text-warn">sem custo</span> : formatBRL(r.valueCents)}</strong>
           </li>
         ))}
       </ul>
-      <div className="-mx-2 hidden overflow-x-auto px-2 lg:block">
+      <div className={cx(tableBox, 'hidden lg:block')}>
         <table className={tableClass}>
           <thead>
             <tr>
@@ -229,7 +242,7 @@ function StaleTable({ rows, days }: { rows: StoreReports['staleStock']; days: nu
 }
 
 export function Reports() {
-  const { api, key, business } = useBiz();
+  const { api, key } = useBiz();
   const brands = useBrands();
   const [period, setPeriod] = useState<PeriodChoice>(thisMonth);
   const [brand, setBrand] = useState('');
@@ -251,37 +264,45 @@ export function Reports() {
   return (
     <>
       <PageHeader
-        eyebrow={business.name}
         title="Relatórios"
-        description="O que vendeu, quanto deu de lucro, quem comprou o quê e o que está parado no estoque."
         actions={
-          r && (
-            <Button variant="outline" onClick={() => download(`${aba}-${period.from}-a-${period.to}.csv`, csvFor(aba, r))}>
-              Baixar planilha (CSV)
-            </Button>
-          )
+          <>
+            <PeriodPicker value={period} onChange={(p) => setPeriod(p ?? thisMonth())} />
+            <Select aria-label="Marca" value={brand} onChange={(e) => setBrand(e.target.value)}>
+              <option value="">Todas as marcas</option>
+              {brands.all.map((b) => (
+                <option key={b.id}>{b.name}</option>
+              ))}
+              <option>{NO_BRAND}</option>
+            </Select>
+            {r && (
+              <button
+                type="button"
+                onClick={() => download(`${aba}-${period.from}-a-${period.to}.csv`, csvFor(aba, r))}
+                className="inline-flex h-9.5 items-center gap-1.5 rounded-lg border border-line-strong bg-card px-3 text-sm font-semibold text-ink hover:border-accent"
+              >
+                <FileText aria-hidden className="size-4" />
+                Baixar CSV
+              </button>
+            )}
+          </>
         }
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <PeriodPicker value={period} onChange={(p) => setPeriod(p ?? thisMonth())} />
-        <Select aria-label="Marca" value={brand} onChange={(e) => setBrand(e.target.value)}>
-          <option value="">Todas as marcas</option>
-          {brands.all.map((b) => (
-            <option key={b.id}>{b.name}</option>
-          ))}
-          <option>{NO_BRAND}</option>
-        </Select>
-      </div>
       {q.isError && <Notice tone="error">{errorMessage(q.error)}</Notice>}
       {!r ? (
         <Loading />
       ) : (
         <>
-          <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="mb-4 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
             <StatTile label={`Vendido · ${period.label}`} value={formatBRL(total)} sub={`${r.products.reduce((a, p) => a + p.qty, 0)} unidades`} />
             <StatTile label="Lucro bruto" value={formatBRL(profit)} sub={`margem ${pct(reportMargin({ profitCents: profit, costedRevenueCents: costed }))}`} />
             <StatTile label="Clientes que compraram" value={new Set(r.customerProducts.map((c) => c.customerId)).size} />
-            <StatTile label="Estoque parado (custo)" value={formatBRL(stale)} sub={`${r.staleStock.length} produto(s) há ${staleDays}+ dias`} />
+            <StatTile
+              label="Estoque parado (custo)"
+              tone={r.staleStock.length ? 'warn' : undefined}
+              value={formatBRL(stale)}
+              sub={`${r.staleStock.length} produto(s) há ${staleDays}+ dias`}
+            />
           </div>
           <div className="mb-4">
             <Tabs<Aba>
@@ -297,18 +318,18 @@ export function Reports() {
               ]}
             />
           </div>
-          <Card>
-            {aba === 'produtos' ? (
-              <GroupTable rows={productRows} label="Produto" withBrand />
-            ) : aba === 'marcas' ? (
-              <GroupTable rows={brandRows} label="Marca" />
-            ) : aba === 'categorias' ? (
-              <GroupTable rows={categoryRows} label="Categoria" />
-            ) : aba === 'clientes' ? (
-              <CustomerTable rows={r.customerProducts} />
-            ) : (
-              <>
-                <label className="mb-3 flex items-center gap-2 text-sm text-ink-2">
+          {aba === 'produtos' ? (
+            <GroupTable rows={productRows} label="Produto" withBrand />
+          ) : aba === 'marcas' ? (
+            <GroupTable rows={brandRows} label="Marca" />
+          ) : aba === 'categorias' ? (
+            <GroupTable rows={categoryRows} label="Categoria" />
+          ) : aba === 'clientes' ? (
+            <CustomerTable rows={r.customerProducts} />
+          ) : (
+            <>
+              <FilterBar>
+                <label className="flex items-center gap-2 text-sm text-ink-2">
                   Sem vender há mais de
                   <Select aria-label="Dias sem vender" value={String(staleDays)} onChange={(e) => setStaleDays(Number(e.target.value))}>
                     {[30, 60, 90, 180].map((d) => (
@@ -318,10 +339,10 @@ export function Reports() {
                     ))}
                   </Select>
                 </label>
-                <StaleTable rows={r.staleStock} days={staleDays} />
-              </>
-            )}
-          </Card>
+              </FilterBar>
+              <StaleTable rows={r.staleStock} days={staleDays} />
+            </>
+          )}
         </>
       )}
     </>

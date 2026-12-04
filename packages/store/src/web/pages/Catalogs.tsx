@@ -8,12 +8,15 @@ import {
   Button,
   Card,
   Empty,
+  FilterBar,
   Field,
   Input,
   Loading,
   Notice,
   PageHeader,
+  Plus,
   Pill,
+  SearchField,
   Select,
   cx,
   errorMessage,
@@ -31,6 +34,11 @@ import { useBiz } from '../context';
 import { Chips, RowMenu } from '../menu';
 import { Modal } from '../modal';
 import { useCycles } from '../period';
+
+const primaryBtn = 'inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-ink hover:brightness-110';
+const outlineBtn =
+  'inline-flex h-10 items-center gap-1.5 rounded-lg border border-line-strong bg-card px-4 text-sm font-semibold text-ink hover:border-accent disabled:cursor-not-allowed disabled:opacity-60';
+const smallOutlineBtn = 'inline-flex min-h-8 items-center rounded-lg border border-line-strong bg-card px-3 text-xs font-semibold text-ink hover:border-accent';
 
 /** Acima disso a parte não cabe numa leitura da IA (o PDF vai em base64). */
 const MAX_PART_BYTES = 18 * 1024 * 1024;
@@ -381,7 +389,7 @@ const statusOf = (c: Catalog) => {
 };
 
 function CatalogList() {
-  const { api, key, canWrite, business } = useBiz();
+  const { api, key, canWrite } = useBiz();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const list = useQuery({ queryKey: [...key, 'catalogs'], queryFn: api.catalogs });
@@ -397,13 +405,21 @@ function CatalogList() {
     { label: 'Excluir', danger: true, hidden: !canWrite, onSelect: () => confirm(`Excluir a revista “${c.title}” e o que foi lido dela?`) && del.mutate(c.id) },
   ];
   const rows = list.data ?? [];
+  const current = rows.filter((c) => validityOf(c).active).length;
   return (
     <>
+      {/* O ➕ do celular só traz para esta tela, então o botão de nova revista continua aparecendo no celular. */}
       <PageHeader
-        eyebrow={business.name}
         title="Revistas"
-        description="Suba o PDF da revista do ciclo: a IA lista os produtos e as promoções, e liga cada um ao seu cadastro."
-        actions={canWrite && <Button onClick={() => setCreating(true)}>+ Revista</Button>}
+        description={list.data ? [`${rows.length} revista(s)`, current ? `${current} em vigor` : null].filter(Boolean).join(' · ') : undefined}
+        actions={
+          canWrite && (
+            <button type="button" onClick={() => setCreating(true)} className={primaryBtn}>
+              <Plus aria-hidden className="size-4" strokeWidth={2.4} />
+              Nova revista
+            </button>
+          )
+        }
       />
       {usage && !usage.enabled && <Notice tone="info">A leitura por IA ainda não foi ligada. Sem ela, a revista não é lida.</Notice>}
       {(list.isError || del.isError) && <Notice tone="error">{errorMessage(list.error ?? del.error)}</Notice>}
@@ -418,89 +434,89 @@ function CatalogList() {
         </Card>
       ) : (
         <>
-          <ul className="grid gap-2 lg:hidden">
+          {/* Celular: linhas compactas; tocar abre os produtos da revista. */}
+          <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card lg:hidden">
             {rows.map((c) => {
               const s = statusOf(c);
               return (
-                <li key={c.id} className="flex items-center gap-3 rounded-2xl border border-line bg-card p-3.5">
-                  <BrandDot brand={c.brand} />
-                  <Link to={`/loja/revistas/${c.id}`} className="min-w-0 flex-1">
-                    <span className="block truncate font-semibold text-ink">{c.title}</span>
-                    <span className="text-xs text-muted">
-                      {[c.cycleName, `${c.items} produtos`, `${c.promos} promoções`, `${c.linked} ligados`].filter(Boolean).join(' · ')}
+                <li key={c.id} className="flex items-center gap-1 pr-1.5">
+                  <Link to={`/loja/revistas/${c.id}`} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-3.5">
+                    <BrandDot brand={c.brand} />
+                    <span className="min-w-0 flex-1">
+                      <strong className="block truncate text-sm font-semibold text-ink">{c.title}</strong>
+                      <span className="block truncate text-xs text-muted">{[c.cycleName, `${c.items} produtos`, `${c.promos} promoções`, `${c.linked} ligados`].filter(Boolean).join(' · ')}</span>
                     </span>
-                    <span className="mt-1 block">
+                    <span className="flex shrink-0 flex-col items-end gap-1">
                       <ValidityPill c={c} />
+                      {!s.complete && <Pill tone={s.errors ? 'danger' : 'warn'}>{`${s.done}/${c.parts.length} partes`}</Pill>}
                     </span>
                   </Link>
-                  {!s.complete && <Pill tone={s.errors ? 'danger' : 'warn'}>{`${s.done}/${c.parts.length}`}</Pill>}
                   <RowMenu label={`Ações de ${c.title}`} actions={actions(c)} />
                 </li>
               );
             })}
           </ul>
-          <Card className="hidden lg:block">
-            <div className="-mx-2 overflow-x-auto px-2">
-              <table className={tableClass}>
-                <thead>
-                  <tr>
-                    <th className={thClass}>Revista</th>
-                    <th className={thClass}>Ciclo</th>
-                    <th className={cx(thClass, 'text-right')}>Páginas</th>
-                    <th className={cx(thClass, 'text-right')}>Produtos</th>
-                    <th className={cx(thClass, 'text-right')}>Promoções</th>
-                    <th className={cx(thClass, 'text-right')}>Ligados</th>
-                    <th className={thClass}>Leitura</th>
-                    <th className={thClass} />
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((c) => {
-                    const s = statusOf(c);
-                    return (
-                      <tr key={c.id}>
-                        <td className={tdClass}>
-                          <Link to={`/loja/revistas/${c.id}`} className="flex items-center gap-2 font-semibold text-ink hover:underline">
-                            <BrandDot brand={c.brand} />
-                            {c.title}
-                          </Link>
-                          <span className="block text-xs text-muted">{formatDateTime(c.createdAt)}</span>
-                        </td>
-                        <td className={cx(tdClass, 'text-ink-2')}>
-                          <span className="block">{c.cycleName ?? '—'}</span>
-                          {canWrite && !c.cycleEnd ? (
-                            <button type="button" className="text-xs font-semibold text-accent hover:underline" onClick={() => setDating(c)}>
-                              Informar até quando vale
-                            </button>
-                          ) : (
-                            <ValidityPill c={c} />
-                          )}
-                        </td>
-                        <td className={cx(tdClass, 'text-right tabular-nums')}>{c.pages}</td>
-                        <td className={cx(tdClass, 'text-right tabular-nums')}>{c.items}</td>
-                        <td className={cx(tdClass, 'text-right tabular-nums')}>{c.promos}</td>
-                        <td className={cx(tdClass, 'text-right tabular-nums')}>{c.linked}</td>
-                        <td className={tdClass}>
-                          {s.complete ? (
-                            <Pill tone="accent">completa</Pill>
-                          ) : (
-                            <Pill tone={s.errors ? 'danger' : 'warn'}>
-                              {s.done}/{c.parts.length} partes{s.errors ? ` · ${s.errors} erro(s)` : ''}
-                            </Pill>
-                          )}
-                          {!c.filesKept && <span className="ml-1 text-xs text-muted">PDF não guardado</span>}
-                        </td>
-                        <td className={cx(tdClass, 'text-right')}>
-                          <RowMenu label={`Ações de ${c.title}`} actions={actions(c)} />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <p className="mt-3 text-xs text-muted">O PDF das 6 revistas mais recentes fica guardado para abrir a página; das mais antigas fica só a lista de produtos.</p>
-          </Card>
+          {/* Computador: tabela com menu ⋯. */}
+          <div className="hidden overflow-x-auto rounded-2xl border border-line bg-card px-2 lg:block">
+            <table className={tableClass}>
+              <thead>
+                <tr>
+                  <th className={thClass}>Revista</th>
+                  <th className={thClass}>Ciclo</th>
+                  <th className={cx(thClass, 'text-right')}>Páginas</th>
+                  <th className={cx(thClass, 'text-right')}>Produtos</th>
+                  <th className={cx(thClass, 'text-right')}>Promoções</th>
+                  <th className={cx(thClass, 'text-right')}>Ligados</th>
+                  <th className={thClass}>Leitura</th>
+                  <th className={thClass} />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((c) => {
+                  const s = statusOf(c);
+                  return (
+                    <tr key={c.id}>
+                      <td className={tdClass}>
+                        <Link to={`/loja/revistas/${c.id}`} className="flex items-center gap-2 font-semibold text-ink hover:underline">
+                          <BrandDot brand={c.brand} />
+                          {c.title}
+                        </Link>
+                        <span className="block text-xs text-muted">{formatDateTime(c.createdAt)}</span>
+                      </td>
+                      <td className={cx(tdClass, 'text-ink-2')}>
+                        <span className="block">{c.cycleName ?? '—'}</span>
+                        {canWrite && !c.cycleEnd ? (
+                          <button type="button" className="text-xs font-semibold text-accent hover:underline" onClick={() => setDating(c)}>
+                            Informar até quando vale
+                          </button>
+                        ) : (
+                          <ValidityPill c={c} />
+                        )}
+                      </td>
+                      <td className={cx(tdClass, 'text-right tabular-nums')}>{c.pages}</td>
+                      <td className={cx(tdClass, 'text-right tabular-nums')}>{c.items}</td>
+                      <td className={cx(tdClass, 'text-right tabular-nums')}>{c.promos}</td>
+                      <td className={cx(tdClass, 'text-right tabular-nums')}>{c.linked}</td>
+                      <td className={tdClass}>
+                        {s.complete ? (
+                          <Pill tone="accent">completa</Pill>
+                        ) : (
+                          <Pill tone={s.errors ? 'danger' : 'warn'}>
+                            {s.done}/{c.parts.length} partes{s.errors ? ` · ${s.errors} erro(s)` : ''}
+                          </Pill>
+                        )}
+                        {!c.filesKept && <span className="ml-1 text-xs text-muted">PDF não guardado</span>}
+                      </td>
+                      <td className={cx(tdClass, 'text-right')}>
+                        <RowMenu label={`Ações de ${c.title}`} actions={actions(c)} />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="px-3 pt-1 pb-3 text-xs text-muted">O PDF das 6 revistas mais recentes fica guardado para abrir a página; das mais antigas fica só a lista de produtos.</p>
+          </div>
         </>
       )}
     </>
@@ -524,7 +540,7 @@ function LinkModal({ item, brand, onDone }: { item: CatalogItem; brand: string; 
     onSuccess: () => (qc.invalidateQueries({ queryKey: key }), onDone()),
   });
   return (
-    <Modal title="Ligar ao produto" onClose={onDone}>
+    <Modal title="Ligar ao produto" onClose={onDone} tall>
       <div className="grid gap-3">
         <p className="text-sm text-ink-2">
           Na revista: <b className="text-ink">{item.name}</b>
@@ -615,7 +631,7 @@ function PriceCell({ i }: { i: CatalogItem }) {
 }
 
 function CatalogDetail({ id }: { id: string }) {
-  const { api, key, canWrite, business } = useBiz();
+  const { api, key, canWrite } = useBiz();
   const qc = useQueryClient();
   const catalogs = useQuery({ queryKey: [...key, 'catalogs'], queryFn: api.catalogs });
   const catalog = catalogs.data?.find((c) => c.id === id);
@@ -627,6 +643,7 @@ function CatalogDetail({ id }: { id: string }) {
   const [resuming, setResuming] = useState(false);
   const [dating, setDating] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
   const opening = useRef(false);
   const all = items.data ?? [];
   const counts = useMemo(
@@ -691,28 +708,29 @@ function CatalogDetail({ id }: { id: string }) {
   return (
     <>
       <PageHeader
-        eyebrow={business.name}
         title={catalog.title}
+        phoneTitle
         description={
           <>
             <Link to="/loja/revistas" className="text-accent hover:underline">
               ‹ Revistas
             </Link>{' '}
             · {catalog.brand}
-            {catalog.cycleName && ` · ${catalog.cycleName}`} · {catalog.pages} páginas · {validityOf(catalog).label}
+            {catalog.cycleName && ` · ${catalog.cycleName}`} · {catalog.pages} pág. · {validityOf(catalog).label}
           </>
         }
         actions={
           canWrite && (
             <>
               {!s.complete && (
-                <Button variant="outline" onClick={() => setResuming(true)}>
+                <button type="button" className={outlineBtn} onClick={() => setResuming(true)}>
                   Continuar leitura ({s.done}/{catalog.parts.length})
-                </Button>
+                </button>
               )}
-              <Button variant="outline" loading={relink.isPending} onClick={() => relink.mutate()}>
+              <button type="button" className={outlineBtn} disabled={relink.isPending} onClick={() => relink.mutate()}>
+                {relink.isPending && <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden />}
                 Ligar sozinho
-              </Button>
+              </button>
             </>
           )
         }
@@ -737,20 +755,22 @@ function CatalogDetail({ id }: { id: string }) {
           )}
         </Notice>
       )}
-      <div className="mb-4 grid gap-3">
-        <Chips<ItemFilter>
-          label="Filtrar itens"
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: 'promo', label: `Promoções (${counts.promo})` },
-            { value: 'all', label: `Todos (${counts.all})` },
-            { value: 'unlinked', label: `Sem produto (${counts.unlinked})` },
-            { value: 'linked', label: `Ligados (${counts.linked})` },
-          ]}
-        />
-        <Input type="search" className="w-full sm:max-w-md" placeholder="Buscar nome, código ou oferta" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar na revista" />
-      </div>
+      <FilterBar
+        search={<SearchField value={search} onChange={setSearch} placeholder="Nome, código ou oferta" label="Buscar na revista" />}
+        chips={
+          <Chips<ItemFilter>
+            label="Filtrar itens"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'promo', label: 'Promoções', count: counts.promo },
+              { value: 'all', label: 'Todos', count: counts.all },
+              { value: 'unlinked', label: 'Sem produto', count: counts.unlinked },
+              { value: 'linked', label: 'Ligados', count: counts.linked },
+            ]}
+          />
+        }
+      />
       {items.isLoading ? (
         <Loading />
       ) : !list.length ? (
@@ -759,94 +779,124 @@ function CatalogDetail({ id }: { id: string }) {
         </Card>
       ) : (
         <>
-          <ul className="grid gap-2 lg:hidden">
-            {list.map((i) => (
-              <li key={i.id} className="flex items-start gap-3 rounded-2xl border border-line bg-card p-3.5">
-                <span className="min-w-0 flex-1">
-                  <span className="block font-semibold text-ink">{i.name}</span>
-                  <span className="text-xs text-muted">{[i.code && `cód. ${i.code}`, i.size, i.page && `pág. ${i.page}`].filter(Boolean).join(' · ')}</span>
-                  {(i.discountPct || i.promoText) && (
-                    <span className="mt-1 flex flex-wrap gap-1">
-                      {i.discountPct && <Pill tone="accent">−{i.discountPct}%</Pill>}
-                      {i.promoText && <Pill tone="warn">{i.promoText}</Pill>}
-                    </span>
-                  )}
-                  <span className={cx('mt-1 block text-xs', i.productId ? 'text-ink-2' : 'text-warn')}>{i.productId ? `→ ${i.productName}` : 'sem produto ligado'}</span>
-                </span>
-                <PriceCell i={i} />
-                <RowMenu label={`Ações de ${i.name}`} actions={actions(i)} />
-              </li>
-            ))}
-          </ul>
-          <Card className="hidden lg:block">
-            <div className="-mx-2 overflow-x-auto px-2">
-              <table className={tableClass}>
-                <thead>
-                  <tr>
-                    <th className={thClass}>Pág.</th>
-                    <th className={thClass}>Na revista</th>
-                    <th className={thClass}>Oferta</th>
-                    <th className={cx(thClass, 'text-right')}>Preço</th>
-                    <th className={thClass}>Produto do cadastro</th>
-                    <th className={thClass} />
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.map((i) => (
-                    <tr key={i.id}>
-                      <td className={cx(tdClass, 'tabular-nums')}>
-                        {i.page !== null ? (
-                          <button type="button" className="text-accent hover:underline" onClick={() => void openPage(i.page)}>
-                            {i.page}
-                          </button>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td className={cx(tdClass, 'max-w-80')}>
-                        <span className="block truncate text-ink" title={i.name}>
-                          {i.name}
+          {/* Celular: linhas compactas; tocar abre os detalhes da oferta ali mesmo. */}
+          <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card lg:hidden">
+            {list.map((i) => {
+              const isOpen = expanded === i.id;
+              const offer = [i.discountPct && `−${i.discountPct}%`, i.promoText].filter(Boolean).join(' · ');
+              return (
+                <li key={i.id}>
+                  <div className={cx('flex items-center gap-1 pr-1.5', isOpen && 'bg-card-2')}>
+                    <button type="button" aria-expanded={isOpen} onClick={() => setExpanded(isOpen ? null : i.id)} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-3.5 text-left">
+                      <span className="min-w-0 flex-1">
+                        <strong className={cx('block text-sm font-semibold text-ink', !isOpen && 'truncate')}>{i.name}</strong>
+                        <span className="block truncate text-xs">
+                          {offer && <span className="font-semibold text-accent">{offer} · </span>}
+                          <span className={i.productId ? 'text-muted' : 'text-warn'}>{i.productId ? `→ ${i.productName}` : 'sem produto ligado'}</span>
                         </span>
-                        <span className="text-xs text-muted">{[i.code && `cód. ${i.code}`, i.size].filter(Boolean).join(' · ')}</span>
-                      </td>
-                      <td className={tdClass}>
+                      </span>
+                      <PriceCell i={i} />
+                    </button>
+                    <RowMenu label={`Ações de ${i.name}`} actions={actions(i)} />
+                  </div>
+                  {isOpen && (
+                    <div className="grid gap-2 border-t border-line bg-card-2/50 px-3.5 py-2.5 text-xs text-ink-2">
+                      {(i.code || i.size || i.page !== null) && <span className="text-muted">{[i.code && `cód. ${i.code}`, i.size, i.page !== null && `pág. ${i.page}`].filter(Boolean).join(' · ')}</span>}
+                      {(i.discountPct || i.promoText) && (
                         <span className="flex flex-wrap gap-1">
                           {i.discountPct && <Pill tone="accent">−{i.discountPct}%</Pill>}
-                          {i.promoText && (
-                            <span className="max-w-48 truncate" title={i.promoText}>
-                              <Pill tone="warn">{i.promoText}</Pill>
-                            </span>
-                          )}
-                          {!i.isPromo && <span className="text-xs text-muted">—</span>}
+                          {i.promoText && <Pill tone="warn">{i.promoText}</Pill>}
                         </span>
-                      </td>
-                      <td className={cx(tdClass, 'text-right')}>
-                        <PriceCell i={i} />
-                      </td>
-                      <td className={cx(tdClass, 'max-w-64')}>
-                        {i.productId ? (
-                          <span className="block truncate text-ink-2" title={i.productName ?? ''}>
-                            {i.productName}
-                            {i.productPriceCents !== null && <span className="ml-1 text-xs text-muted">({formatBRL(i.productPriceCents)})</span>}
-                          </span>
-                        ) : canWrite ? (
-                          <button type="button" className="text-sm font-semibold text-accent hover:underline" onClick={() => setLinking(i)}>
-                            Ligar…
+                      )}
+                      <span className={i.productId ? '' : 'text-warn'}>
+                        {i.productId ? `Produto: ${i.productName}${i.productPriceCents !== null ? ` (${formatBRL(i.productPriceCents)})` : ''}` : 'Sem produto do cadastro ligado.'}
+                      </span>
+                      <span className="flex flex-wrap gap-2">
+                        {i.page !== null && (
+                          <button type="button" className={smallOutlineBtn} onClick={() => void openPage(i.page)}>
+                            Ver na revista
                           </button>
-                        ) : (
-                          <span className="text-xs text-muted">—</span>
                         )}
-                      </td>
-                      <td className={cx(tdClass, 'text-right')}>
-                        <RowMenu label={`Ações de ${i.name}`} actions={actions(i)} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="mt-3 text-xs text-muted">Preço: o “por” (o que a cliente paga agora); riscado, o “de”. O preço de venda do produto usa o “de”.</p>
-          </Card>
+                        {canWrite && !i.productId && (
+                          <button type="button" className={smallOutlineBtn} onClick={() => setLinking(i)}>
+                            Ligar a um produto
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {/* Computador: tabela com menu ⋯. */}
+          <div className="hidden overflow-x-auto rounded-2xl border border-line bg-card px-2 lg:block">
+            <table className={tableClass}>
+              <thead>
+                <tr>
+                  <th className={thClass}>Pág.</th>
+                  <th className={thClass}>Na revista</th>
+                  <th className={thClass}>Oferta</th>
+                  <th className={cx(thClass, 'text-right')}>Preço</th>
+                  <th className={thClass}>Produto do cadastro</th>
+                  <th className={thClass} />
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((i) => (
+                  <tr key={i.id}>
+                    <td className={cx(tdClass, 'tabular-nums')}>
+                      {i.page !== null ? (
+                        <button type="button" className="text-accent hover:underline" onClick={() => void openPage(i.page)}>
+                          {i.page}
+                        </button>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className={cx(tdClass, 'max-w-80')}>
+                      <span className="block truncate text-ink" title={i.name}>
+                        {i.name}
+                      </span>
+                      <span className="text-xs text-muted">{[i.code && `cód. ${i.code}`, i.size].filter(Boolean).join(' · ')}</span>
+                    </td>
+                    <td className={tdClass}>
+                      <span className="flex flex-wrap gap-1">
+                        {i.discountPct && <Pill tone="accent">−{i.discountPct}%</Pill>}
+                        {i.promoText && (
+                          <span className="max-w-48 truncate" title={i.promoText}>
+                            <Pill tone="warn">{i.promoText}</Pill>
+                          </span>
+                        )}
+                        {!i.isPromo && <span className="text-xs text-muted">—</span>}
+                      </span>
+                    </td>
+                    <td className={cx(tdClass, 'text-right')}>
+                      <PriceCell i={i} />
+                    </td>
+                    <td className={cx(tdClass, 'max-w-64')}>
+                      {i.productId ? (
+                        <span className="block truncate text-ink-2" title={i.productName ?? ''}>
+                          {i.productName}
+                          {i.productPriceCents !== null && <span className="ml-1 text-xs text-muted">({formatBRL(i.productPriceCents)})</span>}
+                        </span>
+                      ) : canWrite ? (
+                        <button type="button" className="text-sm font-semibold text-accent hover:underline" onClick={() => setLinking(i)}>
+                          Ligar…
+                        </button>
+                      ) : (
+                        <span className="text-xs text-muted">—</span>
+                      )}
+                    </td>
+                    <td className={cx(tdClass, 'text-right')}>
+                      <RowMenu label={`Ações de ${i.name}`} actions={actions(i)} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="px-3 pt-1 pb-3 text-xs text-muted">Preço: o “por” (o que a cliente paga agora); riscado, o “de”. O preço de venda do produto usa o “de”.</p>
+          </div>
         </>
       )}
     </>

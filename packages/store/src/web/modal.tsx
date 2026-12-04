@@ -11,6 +11,7 @@ export function Modal({
   footer,
   wide = false,
   xl = false,
+  tall = false,
 }: {
   title: ReactNode;
   onClose: () => void;
@@ -20,6 +21,8 @@ export function Modal({
   wide?: boolean;
   /** Bem larga no computador (ficha da cliente). */
   xl?: boolean;
+  /** Altura fixa: a janela não cresce nem encolhe enquanto a busca muda a lista; só o miolo rola. */
+  tall?: boolean;
 }) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
@@ -70,6 +73,7 @@ export function Modal({
         tabIndex={-1}
         className={cx(
           'relative flex max-h-[94vh] w-full flex-col rounded-t-3xl bg-card text-ink shadow-2xl outline-none sm:rounded-3xl',
+          tall && 'h-[94vh] sm:h-[min(88vh,48rem)]',
           xl ? 'sm:max-w-5xl' : wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
         )}
       >
