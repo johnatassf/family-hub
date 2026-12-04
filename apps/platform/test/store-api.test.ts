@@ -152,6 +152,74 @@ describe('fiado (a receber)', () => {
   });
 });
 
+describe('editar venda', () => {
+  const put = (id: string, body: unknown) => api(`${base()}/sales/${id}`, { method: 'PUT', session: lari, body });
+  const stockOf = async (id: string) => (await env.DB.prepare(`SELECT stock_qty FROM biz_products WHERE id = ?`).bind(id).first<{ stock_qty: number }>())!.stock_qty;
+  const saleOf = async (id: string) => (await json(await api(`${base()}/sales`, { session: lari }))).find((x: { id: string }) => x.id === id);
+
+  it('troca produto, quantidade e forma de pagamento: estoque pela diferença, pagamento refeito, custo do dia mantido', async () => {
+    const perfume = (await post(lari, `${base()}/products`, { kind: 'product', name: 'Kaiak', costCents: 9000, priceCents: 12490, stockQty: 5 })).id;
+    const batom = (await post(lari, `${base()}/products`, { kind: 'product', name: 'Batom', costCents: 2000, priceCents: 3990, stockQty: 4 })).id;
+    const sale = await post(lari, `${base()}/sales`, { date: today, items: [{ productId: perfume, qty: 2, unitPriceCents: 12490 }], paymentMethod: 'pix' });
+    expect(await stockOf(perfume)).toBe(3);
+    // o custo do perfume muda depois da venda; o item que ficou mantém o custo do dia
+    await env.DB.prepare(`UPDATE biz_products SET cost_cents = 9999 WHERE id = ?`).bind(perfume).run();
+    const item = (await saleOf(sale.id)).items[0];
+
+    const res = await put(sale.id, {
+      date: today,
+      items: [
+        { id: item.id, productId: perfume, qty: 1, unitPriceCents: 12490 },
+        { productId: batom, qty: 2, unitPriceCents: 3990 },
+      ],
+      paymentMethod: 'dinheiro',
+      notes: 'Era 1 perfume e 2 batons; pagou em dinheiro',
+    });
+    expect(res.status).toBe(200);
+    expect(await stockOf(perfume)).toBe(4);
+    expect(await stockOf(batom)).toBe(2);
+    const s1 = await saleOf(sale.id);
+    expect(s1).toMatchObject({ totalCents: 12490 + 7980, paidCents: 12490 + 7980, balanceCents: 0, status: 'paid', paymentMethod: 'dinheiro', notes: 'Era 1 perfume e 2 batons; pagou em dinheiro' });
+    expect(s1.editedAt).toBeTruthy();
+    expect(s1.payments).toHaveLength(1);
+    expect(s1.payments[0]).toMatchObject({ amountCents: 12490 + 7980, method: 'dinheiro' });
+    expect(s1.items.find((i: { productId: string }) => i.productId === perfume).unitCostCents).toBe(9000);
+    expect(s1.items.find((i: { productId: string }) => i.productId === batom).unitCostCents).toBe(2000);
+
+    // virou fiado: sem pagamento, em aberto (precisa de cliente)
+    expect((await put(sale.id, { date: today, items: [{ productId: batom, qty: 1, unitPriceCents: 3990 }], paymentMethod: 'fiado' })).status).toBe(400);
+    const cust = (await post(lari, `${base()}/customers`, { name: 'Clarita' })).id;
+    expect((await put(sale.id, { date: today, customerId: cust, items: [{ productId: batom, qty: 1, unitPriceCents: 3990 }], paymentMethod: 'fiado', dueDate: today })).status).toBe(200);
+    expect(await saleOf(sale.id)).toMatchObject({ customerId: cust, totalCents: 3990, paidCents: 0, balanceCents: 3990, status: 'open', payments: [] });
+    expect(await stockOf(perfume)).toBe(5);
+    expect(await stockOf(batom)).toBe(3);
+
+    // cancelar depois da edição devolve tudo
+    expect((await api(`${base()}/sales/${sale.id}/cancel`, { method: 'POST', session: lari })).status).toBe(200);
+    expect(await stockOf(perfume)).toBe(5);
+    expect(await stockOf(batom)).toBe(4);
+    expect((await put(sale.id, { date: today, items: [{ productId: batom, qty: 1, unitPriceCents: 3990 }], paymentMethod: 'pix' })).status).toBe(409);
+  });
+
+  it('fiado com recebimento: os pagamentos ficam; não deixa o total ficar abaixo do já recebido; virar à vista recebe o que faltava', async () => {
+    const cust = (await post(lari, `${base()}/customers`, { name: 'Maria' })).id;
+    const sale = await post(lari, `${base()}/sales`, { date: today, customerId: cust, items: [{ description: 'Perfume', qty: 1, unitPriceCents: 30000 }], paymentMethod: 'fiado', dueDate: today });
+    await post(lari, `${base()}/sales/${sale.id}/payments`, { amountCents: 10000, method: 'pix' });
+
+    expect((await put(sale.id, { date: today, customerId: cust, items: [{ description: 'Perfume', qty: 1, unitPriceCents: 8000 }], paymentMethod: 'fiado' })).status).toBe(400);
+    expect((await put(sale.id, { date: today, customerId: cust, items: [{ description: 'Perfume', qty: 1, unitPriceCents: 25000 }], paymentMethod: 'fiado', dueDate: today })).status).toBe(200);
+    expect(await saleOf(sale.id)).toMatchObject({ totalCents: 25000, paidCents: 10000, balanceCents: 15000, status: 'open' });
+
+    expect((await put(sale.id, { date: today, customerId: cust, items: [{ description: 'Perfume', qty: 1, unitPriceCents: 25000 }], paymentMethod: 'credito' })).status).toBe(200);
+    const s = await saleOf(sale.id);
+    expect(s).toMatchObject({ paymentMethod: 'credito', paidCents: 25000, balanceCents: 0, status: 'paid', dueDate: null });
+    expect(s.payments.map((p: { amountCents: number; method: string }) => [p.amountCents, p.method])).toEqual([
+      [10000, 'pix'],
+      [15000, 'credito'],
+    ]);
+  });
+});
+
 describe('boletos', () => {
   it('marcar como pago usa o valor cheio; painel soma o que está em aberto e o compartilhado', async () => {
     const a = (await post(lari, `${base()}/payables`, { supplier: 'Natura', dueDate: today, amountCents: 33123, shared: true, notes: 'Dividido' })).id;

@@ -479,20 +479,23 @@ export interface SaleInput {
   notes?: string | null;
 }
 
-/**
- * Registra a venda numa única transação (D1 batch): itens com custo do momento, baixa de estoque
- * (kit baixa os componentes), e o pagamento — exceto no fiado, que fica em aberto até a data combinada.
- */
-export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) {
-  canWrite(biz);
+const brl = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
+
+async function checkSaleInput(db: D1Database, biz: BizCtx, input: SaleInput) {
   if (!input.items.length) fail(400, 'VALIDATION', 'Adicione pelo menos um item.');
   if (input.paymentMethod === 'fiado' && !input.customerId) fail(400, 'VALIDATION', 'Venda fiado precisa de cliente.');
   if (input.customerId) {
     const ok = await db.prepare(`SELECT 1 FROM biz_customers WHERE id = ? AND business_id = ?`).bind(input.customerId, biz.businessId).first();
     if (!ok) fail(400, 'VALIDATION', 'Cliente não encontrado.');
   }
+}
 
-  const productIds = [...new Set(input.items.map((i) => i.productId).filter((x): x is string => Boolean(x)))];
+/**
+ * Itens da venda com o custo do momento e quanto cada produto baixa do estoque (kit baixa os componentes).
+ * `keep`: na edição, os itens que já estavam na venda mantêm o custo do dia em que foram vendidos.
+ */
+async function priceItems(db: D1Database, biz: BizCtx, input: SaleItemInput[], keep = new Map<string, { productId: string | null; unitCost: number | null }>()) {
+  const productIds = [...new Set(input.map((i) => i.productId).filter((x): x is string => Boolean(x)))];
   const products = new Map<string, { kind: ProductKind; name: string; cost_cents: number | null; stock_qty: number | null }>();
   const kitComponents = new Map<string, { component_id: string; qty: number; cost_cents: number | null; stock_qty: number | null }[]>();
   if (productIds.length) {
@@ -510,12 +513,9 @@ export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) 
     if (products.size !== productIds.length) fail(400, 'VALIDATION', 'Produto não encontrado.');
   }
 
-  const saleId = newId();
-  const now = nowIso();
-  const stmts: D1PreparedStatement[] = [];
   const stockDelta = new Map<string, number>();
   let subtotal = 0;
-  const items = input.items.map((i) => {
+  const items = input.map((i) => {
     const p = i.productId ? products.get(i.productId)! : null;
     if (!p && !i.description?.trim()) fail(400, 'VALIDATION', 'Item sem produto precisa de descrição.');
     let unitCost: number | null = p?.cost_cents ?? null;
@@ -526,10 +526,31 @@ export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) 
     } else if (p && p.stock_qty !== null) {
       stockDelta.set(i.productId!, (stockDelta.get(i.productId!) ?? 0) - i.qty);
     }
+    const kept = i.id ? keep.get(i.id) : undefined;
+    if (kept && kept.productId === (i.productId ?? null)) unitCost = kept.unitCost;
     const total = i.qty * i.unitPriceCents;
     subtotal += total;
     return { id: newId(), productId: i.productId ?? null, description: p?.name ?? i.description!.trim(), qty: i.qty, unitPrice: i.unitPriceCents, unitCost, total };
   });
+  return { items, stockDelta, subtotal };
+}
+
+const insertItem = (db: D1Database, saleId: string, it: Awaited<ReturnType<typeof priceItems>>['items'][number]) =>
+  db
+    .prepare(`INSERT INTO biz_sale_items (id, sale_id, product_id, description, qty, unit_price_cents, unit_cost_cents, total_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(it.id, saleId, it.productId, it.description, it.qty, it.unitPrice, it.unitCost, it.total);
+
+/**
+ * Registra a venda numa única transação (D1 batch): itens com custo do momento, baixa de estoque
+ * (kit baixa os componentes), e o pagamento — exceto no fiado, que fica em aberto até a data combinada.
+ */
+export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) {
+  canWrite(biz);
+  await checkSaleInput(db, biz, input);
+  const { items, stockDelta, subtotal } = await priceItems(db, biz, input.items);
+  const saleId = newId();
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [];
   const discount = input.discountCents ?? 0;
   if (discount > subtotal) fail(400, 'VALIDATION', 'Desconto maior que o total.');
   const total = subtotal - discount;
@@ -543,13 +564,7 @@ export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) 
       )
       .bind(saleId, biz.businessId, input.customerId ?? null, input.date, subtotal, discount, total, input.paymentMethod, isFiado && total > 0 ? 'open' : 'paid', isFiado ? (input.dueDate ?? null) : null, input.notes ?? null, biz.userId, now, now),
   );
-  for (const it of items) {
-    stmts.push(
-      db
-        .prepare(`INSERT INTO biz_sale_items (id, sale_id, product_id, description, qty, unit_price_cents, unit_cost_cents, total_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(it.id, saleId, it.productId, it.description, it.qty, it.unitPrice, it.unitCost, it.total),
-    );
-  }
+  for (const it of items) stmts.push(insertItem(db, saleId, it));
   for (const [pid, delta] of stockDelta) {
     stmts.push(db.prepare(`UPDATE biz_products SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ? AND stock_qty IS NOT NULL`).bind(delta, now, pid));
     stmts.push(db.prepare(`INSERT INTO biz_stock_moves (id, business_id, product_id, qty_delta, reason, ref_id, created_at) VALUES (?, ?, ?, ?, 'sale', ?, ?)`).bind(newId(), biz.businessId, pid, delta, saleId, now));
@@ -559,6 +574,62 @@ export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) 
   }
   await db.batch(stmts);
   return { id: saleId, totalCents: total };
+}
+
+/**
+ * Corrige uma venda lançada errado (produto, quantidade, preço, desconto, forma de pagamento, cliente, data, observação)
+ * sem cancelar e lançar de novo. Numa transação: troca os itens, acerta o estoque pela diferença e refaz o pagamento.
+ * - Venda paga na hora: o pagamento é refeito com o total e a forma novos.
+ * - Venda fiado: os recebimentos já lançados ficam; se virar paga na hora, entra o que faltava.
+ */
+export async function updateSale(db: D1Database, biz: BizCtx, saleId: string, input: SaleInput) {
+  canWrite(biz);
+  const s = await ownSale(db, biz, saleId);
+  if (s.status === 'canceled') fail(409, 'CONFLICT', 'Venda cancelada não dá para editar.');
+  await checkSaleInput(db, biz, input);
+  const [oldItems, oldMoves] = await db.batch([
+    db.prepare(`SELECT id, product_id, unit_cost_cents FROM biz_sale_items WHERE sale_id = ?`).bind(saleId),
+    db.prepare(`SELECT product_id, SUM(qty_delta) AS qty FROM biz_stock_moves WHERE ref_id = ? AND reason = 'sale' AND business_id = ? GROUP BY product_id`).bind(saleId, biz.businessId),
+  ]);
+  const keep = new Map(
+    (oldItems!.results as { id: string; product_id: string | null; unit_cost_cents: number | null }[]).map((i) => [i.id, { productId: i.product_id, unitCost: i.unit_cost_cents }]),
+  );
+  const { items, stockDelta, subtotal } = await priceItems(db, biz, input.items, keep);
+  const discount = input.discountCents ?? 0;
+  if (discount > subtotal) fail(400, 'VALIDATION', 'Desconto maior que o total.');
+  const total = subtotal - discount;
+  const wasFiado = s.payment_method === 'fiado';
+  const isFiado = input.paymentMethod === 'fiado';
+  // Recebimentos do fiado ficam; o pagamento automático da venda paga na hora é refeito.
+  const kept = wasFiado ? s.paid_cents : 0;
+  if (kept > total) fail(400, 'VALIDATION', `Essa venda já recebeu R$ ${brl(kept)}; o total não pode ficar menor que isso.`);
+  const missing = total - kept;
+  const now = nowIso();
+
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE biz_sales SET customer_id = ?, date = ?, subtotal_cents = ?, discount_cents = ?, total_cents = ?, payment_method = ?, status = ?, due_date = ?, notes = ?, edited_at = ?, updated_at = ?
+          WHERE id = ? AND business_id = ?`,
+      )
+      .bind(input.customerId ?? null, input.date, subtotal, discount, total, input.paymentMethod, isFiado && missing > 0 ? 'open' : 'paid', isFiado ? (input.dueDate ?? null) : null, input.notes ?? null, now, now, saleId, biz.businessId),
+    db.prepare(`DELETE FROM biz_sale_items WHERE sale_id = ?`).bind(saleId),
+    ...items.map((it) => insertItem(db, saleId, it)),
+  ];
+  // Estoque: só a diferença entre o que a venda já baixou e o que deve baixar agora.
+  const before = new Map((oldMoves!.results as { product_id: string; qty: number }[]).map((m) => [m.product_id, m.qty]));
+  for (const pid of new Set([...before.keys(), ...stockDelta.keys()])) {
+    const diff = (stockDelta.get(pid) ?? 0) - (before.get(pid) ?? 0);
+    if (!diff) continue;
+    stmts.push(db.prepare(`UPDATE biz_products SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ? AND stock_qty IS NOT NULL`).bind(diff, now, pid));
+    stmts.push(db.prepare(`INSERT INTO biz_stock_moves (id, business_id, product_id, qty_delta, reason, ref_id, created_at) VALUES (?, ?, ?, ?, 'sale', ?, ?)`).bind(newId(), biz.businessId, pid, diff, saleId, now));
+  }
+  if (!wasFiado) stmts.push(db.prepare(`DELETE FROM biz_payments WHERE sale_id = ?`).bind(saleId));
+  if (!isFiado && missing > 0) {
+    stmts.push(db.prepare(`INSERT INTO biz_payments (id, sale_id, date, amount_cents, method, created_at) VALUES (?, ?, ?, ?, ?, ?)`).bind(newId(), saleId, input.date, missing, input.paymentMethod, now));
+  }
+  await db.batch(stmts);
+  return { id: saleId, totalCents: total, balanceCents: isFiado ? missing : 0 };
 }
 
 const SALE_SELECT = `
@@ -580,6 +651,7 @@ interface SaleRow {
   status: Sale['status'];
   due_date: string | null;
   notes: string | null;
+  edited_at: string | null;
 }
 
 export async function listSales(
@@ -641,6 +713,7 @@ export async function listSales(
     status: s.status,
     dueDate: s.due_date,
     notes: s.notes,
+    editedAt: s.edited_at ?? null,
     items: (itemsBy.get(s.id) ?? []).map((i) => ({ id: i.id, productId: i.product_id, description: i.description, qty: i.qty, unitPriceCents: i.unit_price_cents, unitCostCents: i.unit_cost_cents, totalCents: i.total_cents })),
     payments: (paysBy.get(s.id) ?? []).map((p) => ({ id: p.id, date: p.date, amountCents: p.amount_cents, method: p.method })),
   }));
@@ -659,7 +732,7 @@ export async function addPayment(db: D1Database, biz: BizCtx, saleId: string, p:
   if (s.status === 'canceled') fail(409, 'CONFLICT', 'Venda cancelada.');
   const balance = s.total_cents - s.paid_cents;
   if (balance <= 0) fail(409, 'CONFLICT', 'Essa venda já está quitada.');
-  if (p.amountCents > balance) fail(400, 'VALIDATION', `O valor é maior que o saldo devedor (${(balance / 100).toFixed(2).replace('.', ',')}).`);
+  if (p.amountCents > balance) fail(400, 'VALIDATION', `O valor é maior que o saldo devedor (${brl(balance)}).`);
   const now = nowIso();
   await db.batch([
     db.prepare(`INSERT INTO biz_payments (id, sale_id, date, amount_cents, method, created_at) VALUES (?, ?, ?, ?, ?, ?)`).bind(newId(), saleId, p.date, p.amountCents, p.method, now),

@@ -181,15 +181,15 @@ describe('revista do ciclo', () => {
 
     const cat = await post(`${base()}/catalogs`, { brand: 'Natura', title: 'Natura sem data', fileName: 'r.pdf', pages: 2 });
     await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, fakePdf([item({ name: 'Luna Radiante', price: 150 })]), 'application/pdf');
-    let [c] = (await get(`${base()}/catalogs`)) as { cycleEnd: string | null; cycleSuggestion: { name: string; startDate: string; endDate: string; days: number } }[];
+    const [c] = (await get(`${base()}/catalogs`)) as { cycleEnd: string | null; cycleSuggestion: { name: string; startDate: string; endDate: string; days: number } }[];
     expect(c!.cycleEnd).toBeNull();
     expect(c!.cycleSuggestion).toMatchObject({ name: 'Ciclo 17', startDate: today, endDate: daysAgo(-19), days: 20 });
     expect(await get(`${base()}/catalog-offers`)).toEqual([]);
 
     expect((await api(`${base()}/catalogs/${cat.id}/cycle`, { method: 'PUT', session: lari, body: {} })).status).toBe(400);
     await call('PUT', `${base()}/catalogs/${cat.id}/cycle`, { name: 'Ciclo 17', endDate: daysAgo(-10) });
-    [c] = (await get(`${base()}/catalogs`)) as { cycleEnd: string | null; cycleSuggestion: unknown }[];
-    expect(c).toMatchObject({ cycleEnd: daysAgo(-10), cycleSuggestion: null });
+    const [c2] = (await get(`${base()}/catalogs`)) as { cycleEnd: string | null; cycleSuggestion: unknown }[];
+    expect(c2).toMatchObject({ cycleEnd: daysAgo(-10), cycleSuggestion: null });
     expect(((await get(`${base()}/catalog-offers`)) as { name: string }[]).map((o) => o.name)).toEqual(['Luna Radiante']);
     // Sugestão do próximo ciclo usa a duração aprendida.
     expect(await get(`${base()}/cycles/suggest?brandId=${natura.id}`)).toMatchObject({ name: 'Ciclo 18', startDate: daysAgo(-11) });

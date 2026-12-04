@@ -53,6 +53,7 @@ const saleSchema = z
       .array(
         z
           .object({
+            id: id.optional(),
             productId: id.nullable().optional(),
             description: text(200).nullable().optional(),
             qty: z.number().int().min(1).max(1000),
@@ -165,6 +166,7 @@ export function storeRoutes() {
     return c.json(await svc.listSales(c.env.DB, c.var.biz, { month: m.success ? m.data : undefined, status: s.success ? s.data : undefined, customerId: cid.success ? cid.data : undefined, from: f.success ? f.data : undefined, to: t.success ? t.data : undefined }));
   });
   b.post('/sales', async (c) => c.json(await svc.createSale(c.env.DB, c.var.biz, await parseJson(c.req.raw, saleSchema)), 201));
+  b.put('/sales/:id', async (c) => c.json(await svc.updateSale(c.env.DB, c.var.biz, c.req.param('id'), await parseJson(c.req.raw, saleSchema))));
   b.post('/sales/:id/payments', async (c) => {
     const p = await parseJson(c.req.raw, paymentSchema);
     return c.json(await svc.addPayment(c.env.DB, c.var.biz, c.req.param('id'), { amountCents: p.amountCents, date: p.date ?? todayBR(), method: p.method }), 201);

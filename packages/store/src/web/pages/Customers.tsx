@@ -34,6 +34,7 @@ import { NewOrderModal } from '../orders';
 import { BrandDot, NO_BRAND, useBrands } from '../brands';
 import { type PeriodChoice, PeriodPicker, useCycles } from '../period';
 import { ReplenishList, dueText } from '../replenish';
+import { EditSaleModal } from '../editSale';
 import { CustomerHistory } from '../history';
 
 /** "25/12" ou "12-25" → "12-25" (MM-DD). */
@@ -293,6 +294,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
     });
   const [receiving, setReceiving] = useState<string | null>(null);
   const [ordering, setOrdering] = useState(false);
+  const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const orders = useQuery({
     queryKey: [...key, 'orders', 'customer', customer.id],
     queryFn: () => api.orders({ customerId: customer.id }),
@@ -395,6 +397,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
 
       {editing && <CustomerForm customer={customer} onDone={() => setEditing(false)} />}
       {ordering && <NewOrderModal customerId={customer.id} onClose={() => setOrdering(false)} />}
+      {editingSale && <EditSaleModal sale={editingSale} onClose={() => setEditingSale(null)} />}
       {merging && <MergeCustomerModal customer={customer} all={all} onDone={(into) => (setMerging(false), into && navigate(`/loja/clientes/${into}`, { replace: true }))} />}
 
       <div className="-mx-2">
@@ -438,7 +441,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
             )}
           </div>
         ) : tab === 'compras' ? (
-          <CustomerHistory sales={sales.data ?? []} orders={orders.data ?? []} />
+          <CustomerHistory sales={sales.data ?? []} orders={orders.data ?? []} onEdit={canWrite ? setEditingSale : undefined} />
         ) : tab === 'pedidos' ? (
           orders.data?.length ? (
             <ul className="grid gap-2">
@@ -486,9 +489,14 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
                       (receiving === s.id ? (
                         <ReceiveInline sale={s} onDone={() => setReceiving(null)} />
                       ) : (
-                        <Button size="sm" className="mt-3" onClick={() => setReceiving(s.id)}>
-                          Receber
-                        </Button>
+                        <div className="mt-3 flex gap-2">
+                          <Button size="sm" onClick={() => setReceiving(s.id)}>
+                            Receber
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => setEditingSale(s)}>
+                            Editar compra
+                          </Button>
+                        </div>
                       ))}
                   </li>
                 );

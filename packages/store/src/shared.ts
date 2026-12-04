@@ -78,6 +78,8 @@ export interface Customer {
 }
 
 export interface SaleItemInput {
+  /** Na edição: o item que já estava na venda (mantém o custo do dia da venda). */
+  id?: string;
   productId?: string | null;
   description?: string | null;
   qty: number;
@@ -99,6 +101,8 @@ export interface Sale {
   status: 'paid' | 'open' | 'canceled';
   dueDate: string | null;
   notes: string | null;
+  /** Última edição (produto, pagamento, valores), quando houve. */
+  editedAt: string | null;
   items: { id: string; productId: string | null; description: string; qty: number; unitPriceCents: number; unitCostCents: number | null; totalCents: number }[];
   payments: { id: string; date: string; amountCents: number; method: string }[];
 }

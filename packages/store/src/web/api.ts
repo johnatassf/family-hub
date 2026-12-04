@@ -94,6 +94,8 @@ export function storeApi(bid: string) {
     sales: (q: { month?: string; from?: string; to?: string; status?: Sale['status']; customerId?: string } = {}) => apiFetch<Sale[]>(`${b}/sales?${qs(q)}`),
     createSale: (s: { date: string; customerId?: string | null; items: SaleItemInput[]; discountCents?: number; paymentMethod: PaymentMethod; dueDate?: string | null; notes?: string | null }) =>
       apiFetch<{ id: string; totalCents: number }>(`${b}/sales`, { method: 'POST', body: s }),
+    updateSale: (id: string, s: { date: string; customerId?: string | null; items: SaleItemInput[]; discountCents?: number; paymentMethod: PaymentMethod; dueDate?: string | null; notes?: string | null }) =>
+      apiFetch<{ id: string; totalCents: number; balanceCents: number }>(`${b}/sales/${enc(id)}`, { method: 'PUT', body: s }),
     addPayment: (id: string, p: { amountCents: number; method: Exclude<PaymentMethod, 'fiado'>; date?: string }) => apiFetch<{ balanceCents: number }>(`${b}/sales/${enc(id)}/payments`, { method: 'POST', body: p }),
     cancelSale: (id: string) => apiFetch(`${b}/sales/${enc(id)}/cancel`, { method: 'POST' }),
     payables: (status?: 'open' | 'paid') => apiFetch<Payable[]>(`${b}/payables${status ? `?status=${status}` : ''}`),

@@ -1,6 +1,7 @@
 // Histórico da cliente, como um extrato: por mês, cada compra com os produtos e o total, os pagamentos do fiado
 // no dia em que entraram e as encomendas que ainda vão chegar. No fim, o resumo financeiro.
 import { Empty, Pill, cx, formatDate, tableClass, tdClass, thClass } from '@familia/ui';
+import { editedLabel } from './editSale';
 import { ORDER_STATUS_LABEL, type OrderItem, PAYMENT_LABEL, type Sale, formatBRL } from '../shared';
 
 const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
@@ -19,13 +20,20 @@ export function saleStatus(s: Sale): { tone: 'neutral' | 'accent' | 'warn' | 'da
   return { tone: 'warn', label: s.paidCents > 0 ? `Em aberto · falta ${formatBRL(s.balanceCents)}` : 'Em aberto' };
 }
 
-function SaleCard({ s }: { s: Sale }) {
+function SaleCard({ s, onEdit }: { s: Sale; onEdit?: (s: Sale) => void }) {
   const st = saleStatus(s);
   return (
     <article className={cx('rounded-2xl border border-line p-4', s.status === 'canceled' && 'opacity-55')}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="font-semibold text-ink">{short(s.date)} — Compra</h4>
-        <Pill tone={st.tone}>{st.label}</Pill>
+        <span className="flex items-center gap-2">
+          <Pill tone={st.tone}>{st.label}</Pill>
+          {onEdit && s.status !== 'canceled' && (
+            <button type="button" onClick={() => onEdit(s)} className="min-h-9 rounded-lg px-2 text-xs font-semibold text-accent hover:bg-card-2" aria-label={`Editar compra de ${short(s.date)}`}>
+              Editar
+            </button>
+          )}
+        </span>
       </div>
       <ul className="mt-2 grid gap-1 text-sm">
         {s.items.map((i) => (
@@ -54,11 +62,12 @@ function SaleCard({ s }: { s: Sale }) {
           {s.balanceCents > 0 ? ` · falta ${formatBRL(s.balanceCents)}` : ''}
         </p>
       )}
+      {(s.notes || s.editedAt) && <p className="mt-1 text-xs text-muted">{[s.notes, editedLabel(s)].filter(Boolean).join(' · ')}</p>}
     </article>
   );
 }
 
-export function CustomerHistory({ sales, orders }: { sales: Sale[]; orders: OrderItem[] }) {
+export function CustomerHistory({ sales, orders, onEdit }: { sales: Sale[]; orders: OrderItem[]; onEdit?: (s: Sale) => void }) {
   const events: Event[] = [];
   for (const s of sales) {
     events.push({ kind: 'sale', date: s.date, sale: s });
@@ -97,7 +106,7 @@ export function CustomerHistory({ sales, orders }: { sales: Sale[]; orders: Orde
           <h3 className="text-lg font-bold text-ink">{monthLabel(ym)}</h3>
           {list.map((e, k) =>
             e.kind === 'sale' ? (
-              <SaleCard key={`s${e.sale.id}`} s={e.sale} />
+              <SaleCard key={`s${e.sale.id}`} s={e.sale} onEdit={onEdit} />
             ) : e.kind === 'payment' ? (
               <div key={`p${e.sale.id}${k}`} className="rounded-2xl border border-line bg-card-2/60 px-4 py-3 text-sm">
                 <p className="flex flex-wrap justify-between gap-2">

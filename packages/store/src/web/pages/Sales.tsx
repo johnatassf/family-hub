@@ -6,6 +6,7 @@ import { Button, Card, Empty, Input, Loading, Notice, PageHeader, Pill, Select, 
 import { PAYMENT_LABEL, PAYMENT_METHODS, type PaymentMethod, type Sale, formatBRL } from '../../shared';
 import { addDays, todayBR } from '../api';
 import { useBiz } from '../context';
+import { EditSaleModal, editedLabel } from '../editSale';
 import { Chips, type MenuAction, RowMenu } from '../menu';
 import { Modal } from '../modal';
 import { useCycles } from '../period';
@@ -48,7 +49,7 @@ function StatusPill({ s }: { s: Sale }) {
   return <Pill tone="accent">✓ Paga</Pill>;
 }
 
-function ReceiptModal({ sale, onClose, onCancel }: { sale: Sale; onClose: () => void; onCancel?: () => void }) {
+function ReceiptModal({ sale, onClose, onCancel, onEdit }: { sale: Sale; onClose: () => void; onCancel?: () => void; onEdit?: () => void }) {
   const { business } = useBiz();
   const text = receiptText(sale, business.name);
   const wa = whatsappLink(sale.customerPhone, text);
@@ -63,6 +64,11 @@ function ReceiptModal({ sale, onClose, onCancel }: { sale: Sale; onClose: () => 
           {onCancel && (
             <Button variant="danger" className="mr-auto" onClick={onCancel}>
               Cancelar venda
+            </Button>
+          )}
+          {onEdit && (
+            <Button variant="outline" onClick={onEdit}>
+              Editar
             </Button>
           )}
           <Button variant="outline" onClick={() => navigator.clipboard?.writeText(text).then(() => setCopied(true))}>
@@ -107,6 +113,7 @@ function ReceiptModal({ sale, onClose, onCancel }: { sale: Sale; onClose: () => 
         {profit !== null && sale.status !== 'canceled' && <p className="text-xs text-muted">Lucro estimado: {formatBRL(profit)}</p>}
         {sale.payments.length > 0 && <p className="text-xs text-muted">Pagamentos: {sale.payments.map((p) => `${formatDate(p.date)} ${formatBRL(p.amountCents)}`).join(' · ')}</p>}
         {sale.notes && <p className="rounded-xl bg-card-2 p-3 text-ink-2">{sale.notes}</p>}
+        {sale.editedAt && <p className="text-xs text-muted">Venda {editedLabel(sale)}.</p>}
       </div>
     </Modal>
   );
@@ -121,6 +128,7 @@ export function Sales() {
   const [method, setMethod] = useState<PaymentMethod | ''>('');
   const [search, setSearch] = useState('');
   const [viewing, setViewing] = useState<Sale | null>(null);
+  const [editing, setEditing] = useState<Sale | null>(null);
   // Ciclo de uma marca no lugar do mês (de começo a fim do ciclo).
   const cycles = useCycles();
   const [cycleId, setCycleId] = useState('');
@@ -169,6 +177,7 @@ export function Sales() {
     const wa = whatsappLink(s.customerPhone, receiptText(s, business.name));
     return [
       { label: 'Ver recibo', onSelect: () => setViewing(s) },
+      { label: 'Editar venda', onSelect: () => setEditing(s), hidden: !canWrite || s.status === 'canceled' },
       { label: 'Reenviar no WhatsApp', href: wa ?? undefined, hidden: !wa || s.status === 'canceled' },
       { label: 'Receber fiado', to: `/loja/clientes/${s.customerId}?aba=fiado`, hidden: !canWrite || s.status !== 'open' || !s.customerId },
       { label: 'Cancelar venda', danger: true, onSelect: () => askCancel(s), hidden: !canWrite || s.status === 'canceled' },
@@ -340,12 +349,20 @@ export function Sales() {
                 </tbody>
               </table>
             </div>
-            <p className="mt-3 text-xs text-muted">{sorted.length} venda(s) · cancelar devolve os produtos ao estoque.</p>
+            <p className="mt-3 text-xs text-muted">{sorted.length} venda(s) · lançou errado? Use Editar venda no ⋯ · cancelar devolve os produtos ao estoque.</p>
           </Card>
         </>
       )}
 
-      {viewing && <ReceiptModal sale={viewing} onClose={() => setViewing(null)} onCancel={canWrite && viewing.status !== 'canceled' ? () => askCancel(viewing) : undefined} />}
+      {viewing && (
+        <ReceiptModal
+          sale={viewing}
+          onClose={() => setViewing(null)}
+          onCancel={canWrite && viewing.status !== 'canceled' ? () => askCancel(viewing) : undefined}
+          onEdit={canWrite && viewing.status !== 'canceled' ? () => (setEditing(viewing), setViewing(null)) : undefined}
+        />
+      )}
+      {editing && <EditSaleModal sale={editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
