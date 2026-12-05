@@ -15,6 +15,24 @@ async function recordUsage(db: D1Database, biz: BizCtx, kind: 'receipt' | 'catal
     .run();
 }
 
+/**
+ * Motivo da falha da IA em palavras da loja (sem crédito, chave recusada, limite, sobrecarga), ou null se não der
+ * para saber. Vai na resposta e fica gravado na parte da revista, para a dona ver o que aconteceu.
+ */
+export function aiFailureReason(e: unknown): string | null {
+  if (!(e instanceof Anthropic.APIError)) return null;
+  const body = e.error as { error?: { message?: unknown } } | undefined;
+  const detail = typeof body?.error?.message === 'string' ? body.error.message : '';
+  if (/credit balance/i.test(detail)) return 'A conta da IA está sem crédito. Coloque crédito no Anthropic Console (Billing) e tente de novo.';
+  if (e.status === undefined) return 'Não consegui falar com a IA (conexão caiu ou demorou demais). Tente de novo.';
+  if (e.status === 401) return 'A chave da IA não foi aceita (errada, apagada ou desativada). Cadastre uma chave nova.';
+  if (e.status === 403) return 'A chave da IA não tem permissão para isso. Confira a conta no Anthropic Console.';
+  if (e.status === 413) return 'O arquivo é grande demais para a IA ler de uma vez.';
+  if (e.status === 429) return 'A IA recebeu pedidos demais em pouco tempo (limite da conta). Espere um minuto e tente de novo.';
+  if (e.status >= 500) return 'A IA está sobrecarregada ou fora do ar agora. Tente de novo em alguns minutos.';
+  return `A IA recusou o pedido (${e.status}${detail ? `: ${detail.slice(0, 160)}` : ''}).`;
+}
+
 export const AI_MODEL = 'claude-haiku-5-5';
 /** Preço do Haiku 5.5 por milhão de tokens (até 100 mil tokens por pedido), em dólares. */
 const USD_PER_MTOK = { input: 0.1, output: 0.5 };
@@ -63,7 +81,7 @@ export async function readReceipt(env: AiEnv, db: D1Database, biz: BizCtx, file:
     });
   } catch (e) {
     console.error('[ia] leitura falhou', e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
-    return fail(502, 'UPSTREAM', 'Não consegui ler o arquivo agora. Tente de novo ou confira à mão.');
+    return fail(502, 'UPSTREAM', aiFailureReason(e) ?? 'Não consegui ler o arquivo agora. Tente de novo ou confira à mão.');
   }
   await recordUsage(db, biz, 'receipt', res.usage);
   const out = res.parsed_output;
@@ -179,7 +197,7 @@ export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: Bi
         .finalMessage();
     } catch (e) {
       console.error('[ia] revista falhou', e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
-      return fail(502, 'UPSTREAM', 'A IA não conseguiu ler essa parte agora. Tente de novo.');
+      return fail(502, 'UPSTREAM', aiFailureReason(e) ?? 'A IA não conseguiu ler essa parte agora. Tente de novo.');
     }
     await recordUsage(db, biz, 'catalog', res.usage);
     if (res.stop_reason === 'max_tokens') fail(422, 'VALIDATION', 'Essa parte tem produtos demais para uma leitura. Tente de novo; se repetir, avise.');
@@ -255,7 +273,7 @@ export async function readChatOrder(env: CatalogAiEnv, db: D1Database, biz: BizC
       });
     } catch (e) {
       console.error('[ia] pedido pela conversa falhou', e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
-      return fail(502, 'UPSTREAM', 'Não consegui ler a conversa agora. Tente de novo ou monte o pedido à mão.');
+      return fail(502, 'UPSTREAM', aiFailureReason(e) ?? 'Não consegui ler a conversa agora. Tente de novo ou monte o pedido à mão.');
     }
     await recordUsage(db, biz, 'chat_order', res.usage);
     if (res.stop_reason === 'refusal' || !res.parsed_output) fail(422, 'VALIDATION', 'Não consegui entender o pedido nessa conversa. Monte à mão.');

@@ -13,6 +13,16 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '1.4',
+    date: '2026-12-04',
+    title: 'Revista mostra por que a leitura falhou',
+    items: [
+      'Loja · Revistas: quando a leitura de uma parte falha, a tela diz o motivo (conta da IA sem crédito, chave recusada, pedidos demais de uma vez, IA sobrecarregada ou conexão caída), no envio e na página da revista, ao lado de “Continuar leitura”.',
+      'Loja · Revistas: a revista enviada à noite sugere o ciclo a partir do dia certo.',
+      'Loja · Nota e pedido pela conversa: quando a IA não consegue ler, a mensagem também diz o motivo.',
+    ],
+  },
+  {
     version: '1.3',
     date: '2026-12-04',
     title: 'Telas mais enxutas e conversa do WhatsApp na ficha da cliente',

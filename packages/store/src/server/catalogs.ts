@@ -92,7 +92,7 @@ export async function listCatalogs(db: D1Database, biz: BizCtx): Promise<Catalog
     cycleStart: c.cycle_start,
     cycleEnd: c.cycle_end,
     cycleHint: hint,
-    cycleSuggestion: c.cycle_id ? null : catalogCycleSuggestion(hint, (c.brand_id && lastCycle.get(c.brand_id)) || null, days, c.created_at.slice(0, 10)),
+    cycleSuggestion: c.cycle_id ? null : catalogCycleSuggestion(hint, (c.brand_id && lastCycle.get(c.brand_id)) || null, days, todayBR(new Date(c.created_at))),
   };
   });
 }

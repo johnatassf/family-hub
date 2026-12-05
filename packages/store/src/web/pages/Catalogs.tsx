@@ -43,7 +43,9 @@ const smallOutlineBtn = 'inline-flex min-h-8 items-center rounded-lg border bord
 /** Acima disso a parte não cabe numa leitura da IA (o PDF vai em base64). */
 const MAX_PART_BYTES = 18 * 1024 * 1024;
 
-type Progress = { done: number; total: number; items: number; errors: number; current?: string };
+type Failure = { pages: string; error: string };
+type Progress = { done: number; total: number; items: number; errors: number; current?: string; failures: Failure[] };
+
 
 /** Corta o PDF nas partes pedidas e envia uma a uma (2 por vez), lendo cada uma. */
 async function uploadParts(
@@ -54,7 +56,7 @@ async function uploadParts(
 ) {
   const { PDFDocument } = await import('pdf-lib');
   const src = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
-  const progress: Progress = { done: 0, total: parts.length, items: 0, errors: 0 };
+  const progress: Progress = { done: 0, total: parts.length, items: 0, errors: 0, failures: [] };
   onProgress({ ...progress });
   const queue = [...parts];
   const worker = async () => {
@@ -80,7 +82,10 @@ async function uploadParts(
       }
       progress.done += 1;
       progress.items += r.items;
-      if (r.status === 'error') progress.errors += 1;
+      if (r.status === 'error') {
+        progress.errors += 1;
+        progress.failures = [...progress.failures, { pages: `páginas ${p.firstPage}–${p.lastPage}`, error: r.error ?? 'Falha na leitura.' }];
+      }
       onProgress({ ...progress });
     }
   };
@@ -94,6 +99,31 @@ async function countPages(file: File) {
   return doc.getPageCount();
 }
 
+/** O motivo de cada parte que falhou; quando todas falharam pelo mesmo motivo, ele aparece uma vez só. */
+function FailureList({ failures }: { failures: Failure[] }) {
+  if (!failures.length) return null;
+  const reasons = [...new Set(failures.map((f) => f.error))];
+  return (
+    <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-ink-2">
+      {reasons.length === 1 ? (
+        <p>
+          <span className="font-semibold text-danger">Por que falhou: </span>
+          {reasons[0]}
+        </p>
+      ) : (
+        <ul className="grid gap-1">
+          {failures.map((f) => (
+            <li key={f.pages}>
+              <span className="font-semibold text-danger">{f.pages}: </span>
+              {f.error}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function ProgressBar({ p }: { p: Progress }) {
   return (
     <div className="grid gap-1.5">
@@ -105,6 +135,7 @@ function ProgressBar({ p }: { p: Progress }) {
         {p.errors > 0 && <span className="text-danger"> · {p.errors} com erro (dá para tentar de novo)</span>}
         {p.done < p.total && p.current && ` · lendo ${p.current}…`}
       </p>
+      <FailureList failures={p.failures} />
     </div>
   );
 }
@@ -223,7 +254,7 @@ function ResumeModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void
   const run = useMutation({
     mutationFn: async (file: File | null) => {
       const total = missing.length + reread.length;
-      const prog: Progress = { done: 0, total, items: 0, errors: 0 };
+      const prog: Progress = { done: 0, total, items: 0, errors: 0, failures: [] };
       setProgress({ ...prog });
       // Partes cujo arquivo já está guardado: só relê.
       for (const p of reread) {
@@ -232,7 +263,10 @@ function ResumeModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void
         const r = await api.rereadCatalogPart(catalog.id, p.part).catch((e): PartResult => ({ part: p.part, status: 'error', items: 0, error: errorMessage(e) }));
         prog.done += 1;
         prog.items += r.items;
-        if (r.status === 'error') prog.errors += 1;
+        if (r.status === 'error') {
+          prog.errors += 1;
+          prog.failures = [...prog.failures, { pages: `páginas ${p.firstPage}–${p.lastPage}`, error: r.error ?? 'Falha na leitura.' }];
+        }
         setProgress({ ...prog });
       }
       if (missing.length) {
@@ -240,11 +274,12 @@ function ResumeModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void
         const pages = await countPages(file);
         if (pages !== catalog.pages) throw new Error(`Esse PDF tem ${pages} páginas; a revista tinha ${catalog.pages}. É o mesmo arquivo?`);
         const r = await uploadParts(file, missing, (part, pdf) => api.uploadCatalogPart(catalog.id, part, pdf), (p) =>
-          setProgress({ ...p, done: prog.done + p.done, total, items: prog.items + p.items, errors: prog.errors + p.errors }),
+          setProgress({ ...p, done: prog.done + p.done, total, items: prog.items + p.items, errors: prog.errors + p.errors, failures: [...prog.failures, ...p.failures] }),
         );
         prog.done += r.done;
         prog.items += r.items;
         prog.errors += r.errors;
+        prog.failures = [...prog.failures, ...r.failures];
       }
       return prog;
     },
@@ -736,6 +771,16 @@ function CatalogDetail({ id }: { id: string }) {
         }
       />
       {error && <Notice tone="error">{errorMessage(error)}</Notice>}
+      {s.errors > 0 && (
+        <div className="mb-3 grid gap-2">
+          <p className="text-sm font-semibold text-danger">{s.errors} parte(s) não foram lidas. Corrija o motivo abaixo e use “Continuar leitura”.</p>
+          <FailureList
+            failures={catalog.parts
+              .filter((p) => p.status === 'error')
+              .map((p) => ({ pages: `páginas ${p.firstPage}–${p.lastPage}`, error: p.error ?? 'Falha na leitura.' }))}
+          />
+        </div>
+      )}
       {note && (
         <Notice tone="info" onClose={() => setNote(null)}>
           {note}
