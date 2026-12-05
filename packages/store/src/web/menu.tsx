@@ -8,24 +8,47 @@ export type MenuAction = { label: string; to?: string; href?: string; onSelect?:
 const itemClass = (danger?: boolean) =>
   cx('flex min-h-10 w-full items-center rounded-lg px-3 text-left text-sm hover:bg-card-2', danger ? 'text-danger' : 'text-ink');
 
+/** Posição do menu aberto, fixa na tela: assim lista com borda arredondada (overflow-hidden) ou janela que rola não corta o menu. */
+type MenuPos = { right: number; top?: number; bottom?: number };
+
 export function RowMenu({ label, actions }: { label: string; actions: MenuAction[] }) {
-  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<MenuPos | null>(null);
+  const open = pos !== null;
   const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const toggle = () => {
+    if (open || !trigger.current) return setPos(null);
+    const r = trigger.current.getBoundingClientRect();
+    const right = Math.max(8, window.innerWidth - r.right);
+    // Perto do fim da tela, abre para cima.
+    setPos(window.innerHeight - r.bottom < 240 ? { right, bottom: window.innerHeight - r.top + 4 } : { right, top: r.bottom + 4 });
+  };
   useEffect(() => {
     if (!open) return;
-    const onDown = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const onDown = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setPos(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // Esc fecha só o menu, não a janela que está por baixo.
+      e.stopImmediatePropagation();
+      setPos(null);
+    };
+    // Rolou ou mudou o tamanho da tela: o menu sairia do lugar, então fecha.
+    const onMove = () => setPos(null);
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', onMove, true);
+    window.addEventListener('resize', onMove);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('scroll', onMove, true);
+      window.removeEventListener('resize', onMove);
     };
   }, [open]);
   const visible = actions.filter((a) => !a.hidden);
   if (!visible.length) return null;
-  const close = () => setOpen(false);
+  const close = () => setPos(null);
   const render = (a: MenuAction): ReactNode => {
     if (a.to)
       return (
@@ -48,12 +71,13 @@ export function RowMenu({ label, actions }: { label: string; actions: MenuAction
   return (
     <div ref={box} className="relative inline-block text-left">
       <button
+        ref={trigger}
         type="button"
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
         className={cx('flex size-9 items-center justify-center rounded-lg text-ink-2 hover:bg-card-2 hover:text-ink', open && 'bg-card-2 text-ink')}
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
@@ -63,7 +87,7 @@ export function RowMenu({ label, actions }: { label: string; actions: MenuAction
         </svg>
       </button>
       {open && (
-        <div id={id} role="menu" className="absolute right-0 z-20 mt-1 grid w-52 gap-0.5 rounded-xl border border-line bg-card p-1.5 shadow-xl">
+        <div id={id} role="menu" style={pos} className="fixed z-70 grid w-52 gap-0.5 rounded-xl border border-line bg-card p-1.5 shadow-xl">
           {visible.map((a) => (
             <div key={a.label}>{render(a)}</div>
           ))}

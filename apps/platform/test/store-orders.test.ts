@@ -121,6 +121,48 @@ describe('pedido do cliente → pedido à marca → chegou → entrega', () => {
   });
 });
 
+describe('editar pedido', () => {
+  const patch = (id: string, body: unknown) => api(`${base()}/orders/items/${id}`, { method: 'PATCH', session: lari, body });
+
+  it('a pedir: muda tudo e troca o produto; já pedido à marca: só preço e observação', async () => {
+    const gah = (await post(lari, `${base()}/customers`, { name: 'Gah' })).id;
+    const kaiak = (await post(lari, `${base()}/products`, { kind: 'product', name: 'Kaiak', brand: 'Natura', priceCents: 12490 })).id;
+    const essencial = (await post(lari, `${base()}/products`, { kind: 'product', name: 'Essencial', brand: 'Natura', priceCents: 19990 })).id;
+    await post(lari, `${base()}/orders`, {
+      customerId: gah,
+      items: [
+        { productId: kaiak, description: 'Kaiak', qty: 1 },
+        { description: 'Batom', qty: 1 },
+      ],
+    });
+    let items = (await get(`${base()}/orders`)) as (Item & { qty: number; notes: string | null; unitPriceCents: number | null })[];
+    const kaiakItem = items.find((i) => i.description === 'Kaiak')!;
+    const batom = items.find((i) => i.description === 'Batom')!;
+
+    // Trocou de ideia: em vez de Kaiak, 2 Essencial, com observação.
+    expect((await patch(kaiakItem.id, { productId: essencial, description: 'Essencial', qty: 2, unitPriceCents: 19990, notes: 'presente' })).status).toBe(200);
+    // Produto de outra loja (ou que não existe) não entra.
+    expect((await patch(kaiakItem.id, { productId: 'nao-existe' })).status).toBe(400);
+    // Tirar item = cancelar.
+    expect((await patch(batom.id, { status: 'canceled' })).status).toBe(200);
+    items = (await get(`${base()}/orders?all=1`)) as typeof items;
+    expect(items.find((i) => i.id === kaiakItem.id)).toMatchObject({ productId: essencial, description: 'Essencial', qty: 2, unitPriceCents: 19990, notes: 'presente' });
+    expect(items.find((i) => i.id === batom.id)!.status).toBe('canceled');
+
+    // Acrescentar item ao pedido: entra como item novo da mesma cliente.
+    await post(lari, `${base()}/orders`, { customerId: gah, items: [{ productId: kaiak, description: 'Kaiak', qty: 1 }] });
+
+    // Pedido à marca feito: quantidade e produto travam; preço e observação ainda mudam.
+    await post(lari, `${base()}/brand-orders`, { brand: 'Natura', date: today, itemIds: [kaiakItem.id] });
+    expect((await patch(kaiakItem.id, { qty: 3 })).status).toBe(409);
+    expect((await patch(kaiakItem.id, { productId: kaiak, description: 'Kaiak' })).status).toBe(409);
+    expect((await patch(kaiakItem.id, { unitPriceCents: 18990, notes: 'presente de Natal' })).status).toBe(200);
+    items = (await get(`${base()}/orders`)) as typeof items;
+    expect(items.find((i) => i.id === kaiakItem.id)).toMatchObject({ status: 'ordered', qty: 2, unitPriceCents: 18990, notes: 'presente de Natal' });
+    expect(items.filter((i) => i.customerId === gah && i.status === 'pending')).toHaveLength(1);
+  });
+});
+
 describe('texto colado vira itens do pedido', () => {
   it('separa quantidade, código e preço', () => {
     expect(

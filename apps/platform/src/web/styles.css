@@ -105,3 +105,14 @@ input[type='checkbox'] {
     display: none;
   }
 }
+
+/*
+ * Loja no celular: item de grade não alarga a coluna além da tela. Sem isso, um nome comprido com reticências
+ * (truncate) fazia a coluna crescer até caber o texto inteiro e a tela passava para o lado (ex.: Mais vendidos).
+ * Fica na camada base e com :where (peso zero): qualquer classe min-w-* do próprio elemento continua valendo.
+ */
+@layer base {
+  :where(:root[data-theme^='loja'] .grid) > * {
+    min-width: 0;
+  }
+}

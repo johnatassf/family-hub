@@ -13,6 +13,19 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '1.5',
+    date: '2026-12-05',
+    title: 'Editar pedido e janelas de tamanho fixo',
+    items: [
+      'Loja · Pedidos: dá para editar o pedido da cliente: mudar item, quantidade (com − e +), preço e observação, tirar um item ou acrescentar outro produto. Funciona em todas as abas (pelo menu ⋯ de cada item) e na cliente aberta em “Por cliente”, com os botões “Editar pedido” e “Adicionar item”.',
+      'Loja · Ficha da cliente: na aba Pedidos, tocar num item abre a edição já nele; o botão “Pedido” acrescenta ao pedido que ela já tem em andamento.',
+      'Loja · Pedidos: item que já foi pedido à marca muda só o preço e a observação; para trocar o item, desfaça o pedido à marca.',
+      'Loja · Todas as janelas: tamanho fixo para cada tela (celular e computador). Elas não crescem nem encolhem quando muda a aba ou a busca; o conteúdo rola por dentro. Na ficha, as abas ficam presas no alto.',
+      'Loja · Menu ⋯: não fica mais cortado no fim da lista e abre para cima quando está no pé da tela.',
+      'Loja · Início no celular: “Mais vendidos” e as outras listas não passam mais da largura da tela com nome de produto comprido.',
+    ],
+  },
+  {
     version: '1.4',
     date: '2026-12-04',
     title: 'Revista mostra por que a leitura falhou',

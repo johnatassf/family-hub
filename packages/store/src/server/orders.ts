@@ -155,7 +155,17 @@ export async function updateOrderItem(
   if (p.status && !['pending', 'unavailable', 'canceled'].includes(cur.status)) {
     fail(409, 'CONFLICT', 'Esse item já foi pedido à marca. Para tirar do pedido, desfaça o pedido à marca.');
   }
+  if (
+    (cur.status === 'ordered' || cur.status === 'arrived') &&
+    [p.productId, p.description, p.qty, p.brand, p.code].some((v) => v !== undefined)
+  ) {
+    fail(409, 'CONFLICT', 'Esse item já foi pedido à marca: dá para mudar só o preço e a observação. Para trocar o item, desfaça o pedido à marca.');
+  }
   if (p.customerId !== undefined) await checkCustomer(db, biz, p.customerId);
+  if (p.productId) {
+    const found = await db.prepare(`SELECT id FROM biz_products WHERE business_id = ? AND id = ?`).bind(biz.businessId, p.productId).first();
+    if (!found) fail(400, 'VALIDATION', 'Produto não encontrado.');
+  }
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
   const set = (col: string, v: string | number | null | undefined) => {
@@ -163,6 +173,8 @@ export async function updateOrderItem(
     sets.push(`${col} = ?`);
     params.push(v);
   };
+  // Trocar o produto (ou digitar outro nome, que solta o vínculo) muda o que entra no estoque quando chegar.
+  set('product_id', p.productId);
   set('description', p.description?.trim());
   set('qty', p.qty);
   set('unit_price_cents', p.unitPriceCents);

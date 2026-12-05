@@ -1,12 +1,14 @@
 // Modais da Fase 2: novo pedido, "fiz o pedido" à marca, chegou a mercadoria (com leitura por IA) e entrega.
 // Ficam fora da página de Pedidos porque a ficha do cliente e o ➕ também abrem.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ApiError, Button, Field, Input, Notice, Pill, Select, centsToInput, cx, errorMessage, formatDate, parseBRL, whatsappLink } from '@familia/ui';
 import {
   type BrandOrder,
   type CatalogOffer,
+  ORDER_STATUS_LABEL,
   type OrderItem,
+  type OrderStatus,
   PAYMENT_LABEL,
   PAYMENT_METHODS,
   type PaymentMethod,
@@ -36,10 +38,13 @@ const fold = (s: string | null | undefined) =>
 export const STORE = 'loja';
 const STORE_OPTION = [{ id: STORE, name: 'Loja (repor o estoque)' }];
 
-// ---------- Novo pedido ----------
+// ---------- Novo pedido e editar pedido ----------
 
 interface Line {
   key: string;
+  /** Item que já existe no pedido (editar); sem id é item novo. */
+  id?: string;
+  status?: OrderStatus;
   productId: string | null;
   description: string;
   brand: string;
@@ -47,6 +52,7 @@ interface Line {
   qty: number;
   price: string;
   cost: number | null;
+  notes: string;
 }
 
 const lineFromProduct = (p: Product, qty = 1): Line => ({
@@ -58,27 +64,127 @@ const lineFromProduct = (p: Product, qty = 1): Line => ({
   qty,
   price: p.priceCents !== null ? centsToInput(p.priceCents) : '',
   cost: p.costCents,
+  notes: '',
 });
 
+const lineFromItem = (i: OrderItem): Line => ({
+  key: i.id,
+  id: i.id,
+  status: i.status,
+  productId: i.productId,
+  description: i.description,
+  brand: i.brand ?? '',
+  code: i.code ?? '',
+  qty: i.qty,
+  price: i.unitPriceCents !== null ? centsToInput(i.unitPriceCents) : '',
+  cost: i.unitCostCents,
+  notes: i.notes ?? '',
+});
+
+const freeLine = (description = ''): Line => ({
+  key: crypto.randomUUID(),
+  productId: null,
+  description,
+  brand: '',
+  code: '',
+  qty: 1,
+  price: '',
+  cost: null,
+  notes: '',
+});
+
+/** Já pedido à marca (ou chegou): só preço e observação mudam; o resto ficou no pedido feito no site. */
+const isLocked = (l: Line) => l.status === 'ordered' || l.status === 'arrived';
+
+const ORDER_TONE: Record<OrderStatus, 'neutral' | 'accent' | 'warn' | 'danger'> = {
+  pending: 'warn',
+  ordered: 'accent',
+  arrived: 'accent',
+  delivered: 'neutral',
+  unavailable: 'danger',
+  canceled: 'neutral',
+};
+
+/** Quantidade com − e +: mais fácil no celular do que digitar num campo pequeno. */
+function QtyInput({ value, onChange, disabled }: { value: number; onChange: (n: number) => void; disabled?: boolean }) {
+  const btn = 'w-9 shrink-0 text-lg leading-none text-ink-2 hover:bg-card-2 disabled:opacity-40';
+  return (
+    <div className={cx('flex h-[2.4rem] items-stretch overflow-hidden rounded-lg border border-line-strong bg-page', disabled && 'opacity-60')}>
+      <button type="button" aria-label="Diminuir quantidade" disabled={disabled || value <= 1} onClick={() => onChange(value - 1)} className={btn}>
+        −
+      </button>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={1}
+        value={value}
+        disabled={disabled}
+        aria-label="Quantidade"
+        onChange={(e) => onChange(Math.max(1, Number(e.target.value) || 1))}
+        className="w-full min-w-0 [appearance:textfield] bg-transparent text-center text-sm text-ink tabular-nums outline-none [&::-webkit-inner-spin-button]:appearance-none"
+      />
+      <button type="button" aria-label="Aumentar quantidade" disabled={disabled} onClick={() => onChange(value + 1)} className={btn}>
+        +
+      </button>
+    </div>
+  );
+}
+
+/** Pedido que já existe: itens em andamento de uma cliente (ou da loja). */
+export interface OrderToEdit {
+  customerId: string | null;
+  customerName: string;
+  items: OrderItem[];
+  /** Item clicado: a janela rola até ele. */
+  focusId?: string;
+  /** Veio de "+ Adicionar item": o cursor já vai para a busca. */
+  add?: boolean;
+}
+
 /** Pedido de uma cliente (ou reposição da loja): busca no cadastro, texto livre ou lista colada. */
-export function NewOrderModal({ customerId: initial, onClose }: { customerId?: string; onClose: () => void }) {
+export function NewOrderModal({ customerId, onClose }: { customerId?: string; onClose: () => void }) {
+  return <OrderModal initialCustomer={customerId} onClose={onClose} />;
+}
+
+/** Editar o pedido: mudar item, quantidade, preço e observação, tirar item e acrescentar produtos. */
+export function EditOrderModal({ order, onClose }: { order: OrderToEdit; onClose: () => void }) {
+  return <OrderModal edit={order} onClose={onClose} />;
+}
+
+/** Ciclo que mais aparece nos itens (o do pedido, quase sempre um só). */
+const mainCycle = (items: OrderItem[]) => {
+  const count = new Map<string, number>();
+  for (const i of items) if (i.cycle) count.set(i.cycle, (count.get(i.cycle) ?? 0) + 1);
+  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+};
+
+function OrderModal({ initialCustomer, edit, onClose }: { initialCustomer?: string; edit?: OrderToEdit; onClose: () => void }) {
   const { api, key } = useBiz();
   const qc = useQueryClient();
   const customers = useQuery({
     queryKey: [...key, 'customers'],
     queryFn: api.customers,
+    enabled: !edit,
   });
   const products = useQuery({
     queryKey: [...key, 'products'],
     queryFn: api.products,
   });
-  const [customerId, setCustomerId] = useState(initial ?? '');
+  const [customerId, setCustomerId] = useState(initialCustomer ?? '');
   const [newName, setNewName] = useState<string | null>(null);
-  const [cycle, setCycle] = useState('');
-  const [lines, setLines] = useState<Line[]>([]);
+  const firstCycle = edit ? mainCycle(edit.items) : '';
+  const [cycle, setCycle] = useState(firstCycle);
+  const [lines, setLines] = useState<Line[]>(() => (edit ? edit.items.map(lineFromItem) : []));
+  // Itens que já existiam e foram tirados: viram "cancelado" ao salvar.
+  const [removed, setRemoved] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [paste, setPaste] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Abriu clicando num item: rola até ele.
+  useEffect(() => {
+    if (edit?.focusId) document.getElementById(`order-line-${edit.focusId}`)?.scrollIntoView({ block: 'center' });
+  }, [edit?.focusId]);
 
   const brands = useBrands();
   const catalog = (products.data ?? []).filter((p) => p.active && p.kind !== 'supply');
@@ -95,18 +201,21 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
   const lineFromOffer = (o: CatalogOffer): Line => {
     const p = o.productId ? catalog.find((c) => c.id === o.productId) : undefined;
     return {
-      key: crypto.randomUUID(),
+      ...freeLine(p?.name ?? o.name),
       productId: p?.id ?? null,
-      description: p?.name ?? o.name,
       brand: o.brand,
       code: o.code ?? p?.sku ?? '',
-      qty: 1,
       price: o.priceCents !== null ? centsToInput(o.priceCents) : p?.priceCents != null ? centsToInput(p.priceCents) : '',
       cost: p?.costCents ?? null,
     };
   };
 
   const update = (k: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...patch } : l)));
+  const add = (l: Line) => (setLines((ls) => [...ls, l]), setSearch(''));
+  const takeOut = (l: Line) => {
+    if (l.id) setRemoved((r) => [...r, l.id!]);
+    setLines((ls) => ls.filter((x) => x.key !== l.key));
+  };
   const fromText = () => {
     const parsed = parseOrderText(paste ?? '');
     setLines((ls) => [
@@ -115,51 +224,77 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
         // Código, outro nome (apelido) ou nome igual/bem parecido.
         const m = bestMatch(p.description, catalog, { code: p.code });
         const match = m ? catalog.find((c) => c.id === m.productId) : undefined;
-        const base = match ? lineFromProduct(match, p.qty) : null;
-        return {
-          ...(base ?? {
-            key: crypto.randomUUID(),
-            productId: null,
-            description: p.description,
-            brand: '',
-            code: p.code ?? '',
-            qty: p.qty,
-            price: '',
-            cost: null,
-          }),
-          ...(p.unitPriceCents !== null ? { price: centsToInput(p.unitPriceCents) } : {}),
-        };
+        const base = match ? lineFromProduct(match, p.qty) : { ...freeLine(p.description), code: p.code ?? '', qty: p.qty };
+        return { ...base, ...(p.unitPriceCents !== null ? { price: centsToInput(p.unitPriceCents) } : {}) };
       }),
     ]);
     setPaste(null);
   };
 
+  const toInput = (l: Line) => ({
+    productId: l.productId,
+    brand: l.brand || null,
+    code: l.code.trim() || null,
+    description: l.description.trim(),
+    qty: l.qty,
+    unitPriceCents: l.price.trim() ? parseBRL(l.price) : null,
+    unitCostCents: l.cost,
+    notes: l.notes.trim() || null,
+  });
+
+  /** O que mudou num item que já existia (só os campos alterados vão para o servidor). */
+  const diffOf = (l: Line, o: OrderItem) => {
+    const n = toInput(l);
+    const d: Parameters<typeof api.updateOrderItem>[1] = {};
+    if (n.unitPriceCents !== o.unitPriceCents) d.unitPriceCents = n.unitPriceCents;
+    if (n.notes !== (o.notes ?? null)) d.notes = n.notes;
+    if (!isLocked(l)) {
+      if (n.description !== o.description) d.description = n.description;
+      if (n.qty !== o.qty) d.qty = n.qty;
+      if (n.brand !== (o.brand ?? null)) d.brand = n.brand;
+      if (n.code !== (o.code ?? null)) d.code = n.code;
+      if (n.productId !== o.productId) d.productId = n.productId;
+      if (cycle.trim() !== firstCycle) d.cycle = cycle.trim() || null;
+    }
+    return d;
+  };
+
   const save = useMutation({
     mutationFn: async () => {
+      const cycleValue = cycle.trim() || null;
+      if (edit) {
+        const before = new Map(edit.items.map((i) => [i.id, i]));
+        const fresh = lines.filter((l) => !l.id);
+        const changes = lines.flatMap((l) => {
+          const o = l.id ? before.get(l.id) : undefined;
+          if (!o) return [];
+          const d = diffOf(l, o);
+          return Object.keys(d).length ? [{ id: l.id!, d }] : [];
+        });
+        await Promise.all([
+          ...removed.map((id) => api.updateOrderItem(id, { status: 'canceled' })),
+          ...changes.map((c) => api.updateOrderItem(c.id, c.d)),
+          ...(fresh.length ? [api.createOrder({ customerId: edit.customerId, cycle: cycleValue, items: fresh.map(toInput) })] : []),
+        ]);
+        return;
+      }
       let cid: string | null = customerId === STORE ? null : customerId || null;
       if (newName !== null) cid = (await api.createCustomer({ name: newName.trim() })).id;
-      return api.createOrder({
-        customerId: cid,
-        cycle: cycle.trim() || null,
-        items: lines.map((l) => ({
-          productId: l.productId,
-          brand: l.brand || null,
-          code: l.code.trim() || null,
-          description: l.description.trim(),
-          qty: l.qty,
-          unitPriceCents: l.price.trim() ? parseBRL(l.price) : null,
-          unitCostCents: l.cost,
-        })),
-      });
+      await api.createOrder({ customerId: cid, cycle: cycleValue, items: lines.map(toInput) });
     },
-    onSuccess: () => (qc.invalidateQueries({ queryKey: key }), onClose()),
+    // Mesmo com erro no meio (um item salvo e outro não), a lista é recarregada para mostrar o que ficou.
+    onSettled: () => qc.invalidateQueries({ queryKey: key }),
+    onSuccess: onClose,
   });
 
   const submit = () => {
-    if (newName === null && !customerId) return setError('Escolha a cliente (ou “Loja”, para repor o estoque).');
-    if (newName !== null && !newName.trim()) return setError('Digite o nome da cliente nova.');
-    if (!lines.length) return setError('Adicione pelo menos um item.');
+    if (!edit) {
+      if (newName === null && !customerId) return setError('Escolha a cliente (ou “Loja”, para repor o estoque).');
+      if (newName !== null && !newName.trim()) return setError('Digite o nome da cliente nova.');
+      if (!lines.length) return setError('Adicione pelo menos um item.');
+    }
     if (lines.some((l) => !l.description.trim())) return setError('Todo item precisa de um nome.');
+    if (edit && !lines.length && !confirm('Tirar todos os itens? O pedido fica cancelado.')) return;
     setError(null);
     save.mutate();
   };
@@ -167,9 +302,8 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
 
   return (
     <Modal
-      title="Novo pedido"
+      title={edit ? (edit.customerId ? `Pedido de ${edit.customerName}` : 'Pedido da loja (reposição)') : 'Novo pedido'}
       wide
-      tall
       onClose={onClose}
       footer={
         <>
@@ -180,79 +314,71 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
             Cancelar
           </Button>
           <Button onClick={submit} loading={save.isPending}>
-            Salvar pedido
+            {edit ? 'Salvar alterações' : 'Salvar pedido'}
           </Button>
         </>
       }
     >
       <div className="grid gap-4">
-        <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
-          <Field label="Para quem">
-            {newName === null ? (
-              <div className="flex gap-2">
-                <div className="min-w-0 flex-1">
-                  <CustomerPicker customers={customers.data} value={customerId} onChange={setCustomerId} emptyLabel="Escolha a cliente…" extra={STORE_OPTION} />
+        <div className={cx('grid gap-3', !edit && 'sm:grid-cols-[1fr_8rem]')}>
+          {!edit && (
+            <Field label="Para quem">
+              {newName === null ? (
+                <div className="flex gap-2">
+                  <div className="min-w-0 flex-1">
+                    <CustomerPicker customers={customers.data} value={customerId} onChange={setCustomerId} emptyLabel="Escolha a cliente…" extra={STORE_OPTION} />
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => setNewName('')}>
+                    Nova
+                  </Button>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => setNewName('')}>
-                  Nova
-                </Button>
-              </div>
-            ) : (
-              <div className="flex gap-2">
-                <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nome da cliente nova" maxLength={120} />
-                <Button variant="ghost" size="sm" onClick={() => setNewName(null)}>
-                  Voltar
-                </Button>
-              </div>
-            )}
-          </Field>
-          <Field label="Ciclo">
-            <Input value={cycle} onChange={(e) => setCycle(e.target.value)} placeholder="ex.: 17" maxLength={20} />
-          </Field>
+              ) : (
+                <div className="flex gap-2">
+                  <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nome da cliente nova" maxLength={120} />
+                  <Button variant="ghost" size="sm" onClick={() => setNewName(null)}>
+                    Voltar
+                  </Button>
+                </div>
+              )}
+            </Field>
+          )}
+          <div className={cx(edit && 'w-32')}>
+            <Field label="Ciclo">
+              <Input value={cycle} onChange={(e) => setCycle(e.target.value)} placeholder="ex.: 17" maxLength={20} />
+            </Field>
+          </div>
         </div>
 
         <div className="grid gap-2">
+          <span className="text-sm font-medium text-ink-2">{edit ? 'Acrescentar produto' : 'Produtos'}</span>
           <div className="flex flex-wrap gap-2">
-            <Input type="search" className="min-w-0 flex-1" placeholder="Buscar no estoque, no cadastro ou na revista: nome ou código" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Buscar produto" />
+            <Input
+              type="search"
+              className="min-w-0 flex-1 basis-56"
+              placeholder="Buscar no estoque, no cadastro ou na revista: nome ou código"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Buscar produto"
+              autoFocus={edit?.add}
+            />
             <Button variant="outline" onClick={() => setPaste(paste === null ? '' : null)}>
               Colar lista
             </Button>
-            <Button
-              variant="outline"
-              onClick={() =>
-                setLines((ls) => [
-                  ...ls,
-                  {
-                    key: crypto.randomUUID(),
-                    productId: null,
-                    description: search.trim(),
-                    brand: '',
-                    code: '',
-                    qty: 1,
-                    price: '',
-                    cost: null,
-                  },
-                ])
-              }
-            >
-              + Item livre
+            <Button variant="outline" onClick={() => add(freeLine(search.trim()))}>
+              + Digitar item
             </Button>
           </div>
           {found.length > 0 && (
             <ul className="grid max-h-64 gap-1 overflow-y-auto rounded-xl border border-line p-1">
               {found.map((p) => (
-                <li key={p.id}>
-                  <button
-                    type="button"
-                    onClick={() => (setLines((ls) => [...ls, lineFromProduct(p)]), setSearch(''))}
-                    className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-card-2"
-                  >
+                <li key={p.id} className="min-w-0">
+                  <button type="button" onClick={() => add(lineFromProduct(p))} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-card-2">
                     <BrandDot brand={p.brand} />
-                    <span className="flex-1 truncate">{p.name}</span>
-                    {(p.stockQty ?? 0) > 0 && <Pill>tem {p.stockQty} no estoque</Pill>}
+                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {(p.stockQty ?? 0) > 0 && <Pill>tem {p.stockQty}</Pill>}
                     <OfferBadge o={offers.byProduct.get(p.id)} />
-                    {p.sku && <span className="text-xs text-muted">{p.sku}</span>}
-                    <span className="font-semibold tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : ''}</span>
+                    {p.sku && <span className="hidden text-xs text-muted sm:inline">{p.sku}</span>}
+                    <span className="shrink-0 font-semibold tabular-nums">{p.priceCents !== null ? formatBRL(p.priceCents) : ''}</span>
                   </button>
                 </li>
               ))}
@@ -265,10 +391,10 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
                 {foundOffers.map((o) => {
                   const p = o.productId ? catalog.find((c) => c.id === o.productId) : undefined;
                   return (
-                    <li key={o.id}>
+                    <li key={o.id} className="min-w-0">
                       <button
                         type="button"
-                        onClick={() => (setLines((ls) => [...ls, lineFromOffer(o)]), setSearch(''))}
+                        onClick={() => add(lineFromOffer(o))}
                         className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-card-2"
                       >
                         <OfferInfo o={o} stock={p?.stockQty ?? null} />
@@ -279,6 +405,11 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
                 })}
               </ul>
             </div>
+          )}
+          {search.trim().length >= 2 && !found.length && !foundOffers.length && (
+            <p className="px-1 text-sm text-muted">
+              Nada encontrado. Use <b>+ Digitar item</b> para pedir assim mesmo.
+            </p>
           )}
           {paste !== null && (
             <div className="grid gap-2 rounded-xl bg-card-2 p-3">
@@ -298,59 +429,68 @@ export function NewOrderModal({ customerId: initial, onClose }: { customerId?: s
           )}
         </div>
 
-        {lines.length > 0 && (
-          <ul className="grid gap-2">
-            {lines.map((l) => (
-              <li key={l.key} className="grid gap-2 rounded-xl border border-line p-3 sm:grid-cols-[1fr_7rem_5rem_4rem_6rem_auto] sm:items-end">
-                <Field label="Item">
-                  <Input
-                    value={l.description}
-                    onChange={(e) =>
-                      update(l.key, {
-                        description: e.target.value,
-                        productId: null,
-                      })
-                    }
-                  />
-                </Field>
-                <Field label="Marca">
-                  <Select className="w-full" value={l.brand} onChange={(e) => update(l.key, { brand: e.target.value })}>
-                    <option value="">—</option>
-                    {brandOptions(brands.all, l.brand).map((b) => (
-                      <option key={b}>{b}</option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label="Código">
-                  <Input value={l.code} onChange={(e) => update(l.key, { code: e.target.value })} inputMode="numeric" />
-                </Field>
-                <Field label="Qtd.">
-                  <Input
-                    type="number"
-                    min={1}
-                    value={l.qty}
-                    onChange={(e) =>
-                      update(l.key, {
-                        qty: Math.max(1, Number(e.target.value) || 1),
-                      })
-                    }
-                  />
-                </Field>
-                <Field label="Preço un.">
-                  <Input inputMode="decimal" value={l.price} onChange={(e) => update(l.key, { price: e.target.value })} placeholder="a ver" />
-                </Field>
-                <button
-                  type="button"
-                  onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
-                  className="min-h-10 rounded-lg px-3 text-sm text-muted hover:bg-card-2 hover:text-danger"
-                  aria-label={`Tirar ${l.description}`}
-                >
-                  Tirar
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+        <div className="grid gap-2">
+          <span className="text-sm font-medium text-ink-2">Itens do pedido</span>
+          {lines.length ? (
+            <ul className="grid gap-2">
+              {lines.map((l, n) => {
+                const locked = isLocked(l);
+                return (
+                  <li
+                    key={l.key}
+                    id={`order-line-${l.key}`}
+                    className={cx('grid min-w-0 gap-2 rounded-xl border p-3', l.key === edit?.focusId ? 'border-accent ring-1 ring-accent' : 'border-line')}
+                  >
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold text-muted">{n + 1}.</span>
+                      {l.status ? <Pill tone={ORDER_TONE[l.status]}>{ORDER_STATUS_LABEL[l.status]}</Pill> : edit && <Pill tone="accent">novo</Pill>}
+                      {locked && <span className="min-w-0 truncate text-muted">já pedido à marca: muda só preço e observação</span>}
+                      {!locked && (
+                        <button
+                          type="button"
+                          onClick={() => takeOut(l)}
+                          className="ml-auto min-h-8 rounded-lg px-2.5 text-sm text-muted hover:bg-card-2 hover:text-danger"
+                          aria-label={`Tirar ${l.description || 'item'}`}
+                        >
+                          Tirar
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-[1fr_7rem_5.5rem_7.5rem_6rem] sm:items-end">
+                      <div className="col-span-2 sm:col-span-1">
+                        <Field label="Item">
+                          <Input value={l.description} disabled={locked} onChange={(e) => update(l.key, { description: e.target.value, productId: null })} />
+                        </Field>
+                      </div>
+                      <Field label="Marca">
+                        <Select className="w-full" value={l.brand} disabled={locked} onChange={(e) => update(l.key, { brand: e.target.value })}>
+                          <option value="">—</option>
+                          {brandOptions(brands.all, l.brand).map((b) => (
+                            <option key={b}>{b}</option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Código">
+                        <Input value={l.code} disabled={locked} onChange={(e) => update(l.key, { code: e.target.value })} inputMode="numeric" />
+                      </Field>
+                      <Field label="Qtd.">
+                        <QtyInput value={l.qty} disabled={locked} onChange={(qty) => update(l.key, { qty })} />
+                      </Field>
+                      <Field label="Preço un.">
+                        <Input inputMode="decimal" value={l.price} onChange={(e) => update(l.key, { price: e.target.value })} placeholder="a ver" />
+                      </Field>
+                    </div>
+                    <Input value={l.notes} onChange={(e) => update(l.key, { notes: e.target.value })} placeholder="Observação (cor, tamanho, presente…)" maxLength={500} aria-label="Observação" />
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-sm text-muted">
+              {edit ? 'Todos os itens foram tirados. Salve para cancelar o pedido, ou acrescente um produto acima.' : 'Busque um produto acima, cole a lista da cliente ou digite o item.'}
+            </p>
+          )}
+        </div>
         {(error || save.isError) && <p className="text-sm text-danger">{error ?? errorMessage(save.error)}</p>}
       </div>
     </Modal>
@@ -725,7 +865,7 @@ export function DeliverModal({ customerId, customerName, phone, items, onClose }
   if (done) {
     const wa = whatsappLink(phone, done.receipt);
     return (
-      <Modal title="Entregue ✓" onClose={onClose} footer={<Button onClick={onClose}>Fechar</Button>}>
+      <Modal title="Entregue ✓" fit onClose={onClose} footer={<Button onClick={onClose}>Fechar</Button>}>
         <p className="text-sm text-ink-2">
           Venda de <b className="text-ink">{formatBRL(done.totalCents)}</b> para {customerName} registrada. O estoque já foi baixado.
         </p>

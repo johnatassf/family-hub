@@ -11,7 +11,7 @@ export function Modal({
   footer,
   wide = false,
   xl = false,
-  tall = false,
+  fit = false,
 }: {
   title: ReactNode;
   onClose: () => void;
@@ -21,8 +21,10 @@ export function Modal({
   wide?: boolean;
   /** Bem larga no computador (ficha da cliente). */
   xl?: boolean;
-  /** Altura fixa: a janela não cresce nem encolhe enquanto a busca muda a lista; só o miolo rola. */
+  /** Mantido por compatibilidade: toda janela já tem altura fixa. */
   tall?: boolean;
+  /** Só para avisos curtos (ex.: "Entregue ✓"): a janela fica do tamanho do texto. */
+  fit?: boolean;
 }) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
@@ -35,9 +37,13 @@ export function Modal({
     const previousFocus = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    // Foca o primeiro campo; sem campo, a própria janela.
-    const first = box.current?.querySelector<HTMLElement>('input:not([type=hidden]), select, textarea');
-    (first ?? box.current)?.focus();
+    // Foca o primeiro campo; sem campo, a própria janela. Se um campo já pediu o foco (autoFocus), respeita.
+    // No celular foca só a janela: abrir o teclado sozinho cobria metade da tela antes de a pessoa ler.
+    if (!box.current?.contains(document.activeElement)) {
+      const touch = window.matchMedia('(pointer: coarse)').matches;
+      const first = touch ? null : box.current?.querySelector<HTMLElement>('input:not([type=hidden]), select, textarea');
+      (first ?? box.current)?.focus();
+    }
     const onKey = (e: KeyboardEvent) => {
       if (stack.at(-1) !== me) return;
       if (e.key === 'Escape') close.current();
@@ -72,8 +78,11 @@ export function Modal({
         aria-labelledby={titleId}
         tabIndex={-1}
         className={cx(
-          'relative flex max-h-[94vh] w-full flex-col rounded-t-3xl bg-card text-ink shadow-2xl outline-none sm:rounded-3xl',
-          tall && 'h-[94vh] sm:h-[min(88vh,48rem)]',
+          // Tamanho fixo por tela: a janela não cresce nem encolhe quando a aba, a busca ou a lista mudam; só o miolo rola.
+          // dvh acompanha a barra do Safari no iPhone (vh deixava o rodapé escondido atrás dela).
+          'relative flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-card text-ink shadow-2xl outline-none sm:rounded-3xl',
+          !fit && 'h-[92dvh]',
+          !fit && (xl ? 'sm:h-[min(90dvh,52rem)]' : wide ? 'sm:h-[min(86dvh,44rem)]' : 'sm:h-[min(80dvh,36rem)]'),
           xl ? 'sm:max-w-5xl' : wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
         )}
       >

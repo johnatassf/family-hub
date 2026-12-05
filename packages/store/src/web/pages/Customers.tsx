@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   Empty,
+  ChevronRight,
   Field,
   FilterBar,
   Input,
@@ -34,7 +35,7 @@ import { useBiz } from '../context';
 import { DueTag } from '../due';
 import { Chips, RowMenu, Tabs } from '../menu';
 import { Modal } from '../modal';
-import { NewOrderModal } from '../orders';
+import { EditOrderModal, NewOrderModal } from '../orders';
 import { BrandDot, NO_BRAND, useBrands } from '../brands';
 import { type PeriodChoice, PeriodPicker, useCycles } from '../period';
 import { ReplenishList, dueText } from '../replenish';
@@ -303,6 +304,8 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
     });
   const [receiving, setReceiving] = useState<string | null>(null);
   const [ordering, setOrdering] = useState(false);
+  // Editar o pedido em andamento (ou acrescentar item nele).
+  const [editingOrder, setEditingOrder] = useState<{ focusId?: string; add?: boolean } | null>(null);
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const orders = useQuery({
     queryKey: [...key, 'orders', 'customer', customer.id],
@@ -392,7 +395,11 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
             <Link to={`/loja/vender?cliente=${customer.id}`} className="flex min-h-10 items-center justify-center rounded-lg bg-accent-soft text-xs font-semibold text-accent sm:px-4">
               Venda
             </Link>
-            <button type="button" onClick={() => setOrdering(true)} className="min-h-10 rounded-lg bg-info/15 text-xs font-semibold text-info-ink sm:px-4">
+            <button
+              type="button"
+              onClick={() => (activeOrders.length ? setEditingOrder({ add: true }) : setOrdering(true))}
+              className="min-h-10 rounded-lg bg-info/15 text-xs font-semibold text-info-ink sm:px-4"
+            >
               Pedido
             </button>
             <button type="button" onClick={() => setTab('fiado')} className="min-h-10 rounded-lg bg-warn/15 text-xs font-semibold text-warn-ink sm:px-4">
@@ -407,10 +414,17 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
 
       {editing && <CustomerForm customer={customer} onDone={() => setEditing(false)} />}
       {ordering && <NewOrderModal customerId={customer.id} onClose={() => setOrdering(false)} />}
+      {editingOrder && (
+        <EditOrderModal
+          order={{ customerId: customer.id, customerName: customer.name, items: activeOrders, ...editingOrder }}
+          onClose={() => setEditingOrder(null)}
+        />
+      )}
       {editingSale && <EditSaleModal sale={editingSale} onClose={() => setEditingSale(null)} />}
       {merging && <MergeCustomerModal customer={customer} all={all} onDone={(into) => (setMerging(false), into && navigate(`/loja/clientes/${into}`, { replace: true }))} />}
 
-      <div className="-mx-2">
+      {/* As abas ficam presas no alto da janela enquanto o conteúdo rola. */}
+      <div className="sticky -top-4 z-10 -mx-2 bg-card pt-1">
         <Tabs<FichaTab>
           label="Seções do cliente"
           value={tab}
@@ -457,19 +471,58 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
           <CustomerHistory sales={sales.data ?? []} orders={orders.data ?? []} onEdit={canWrite ? setEditingSale : undefined} />
         ) : tab === 'pedidos' ? (
           orders.data?.length ? (
-            <ul className={listClass}>
-              {orders.data.map((i) => (
-                <li key={i.id} className={cx('flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm', (i.status === 'delivered' || i.status === 'canceled') && 'opacity-60')}>
-                  <span className="min-w-0">
-                    <span className="block truncate font-semibold text-ink">
-                      {i.qty}× {i.description}
-                    </span>
-                    <span className="text-xs text-muted">{[i.brand, i.cycle ? `ciclo ${i.cycle}` : null, formatDate(i.createdAt.slice(0, 10))].filter(Boolean).join(' · ')}</span>
-                  </span>
-                  <Pill tone={i.status === 'arrived' ? 'accent' : i.status === 'pending' ? 'warn' : i.status === 'unavailable' ? 'danger' : 'neutral'}>{ORDER_STATUS_LABEL[i.status]}</Pill>
-                </li>
-              ))}
-            </ul>
+            <>
+              {canWrite && (
+                <div className="mb-3 flex flex-wrap gap-2">
+                  {activeOrders.length > 0 && (
+                    <Button size="sm" variant="outline" onClick={() => setEditingOrder({})}>
+                      Editar pedido
+                    </Button>
+                  )}
+                  <Button size="sm" onClick={() => (activeOrders.length ? setEditingOrder({ add: true }) : setOrdering(true))}>
+                    + Adicionar item
+                  </Button>
+                </div>
+              )}
+              <ul className={listClass}>
+                {orders.data.map((i) => {
+                  const done = i.status === 'delivered' || i.status === 'canceled';
+                  const body = (
+                    <>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-semibold text-ink">
+                          {i.qty}× {i.description}
+                        </span>
+                        <span className="block truncate text-xs text-muted">
+                          {[i.brand, i.cycle ? `ciclo ${i.cycle}` : null, i.unitPriceCents !== null ? formatBRL(i.qty * i.unitPriceCents) : null, i.notes, formatDate(i.createdAt.slice(0, 10))]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </span>
+                      <Pill tone={i.status === 'arrived' ? 'accent' : i.status === 'pending' ? 'warn' : i.status === 'unavailable' ? 'danger' : 'neutral'}>{ORDER_STATUS_LABEL[i.status]}</Pill>
+                    </>
+                  );
+                  return (
+                    <li key={i.id} className={cx(done && 'opacity-60')}>
+                      {canWrite && !done ? (
+                        // Tocar no item abre o pedido para editar, já nele.
+                        <button
+                          type="button"
+                          onClick={() => setEditingOrder({ focusId: i.id })}
+                          aria-label={`Editar ${i.description}`}
+                          className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm hover:bg-card-2"
+                        >
+                          {body}
+                          <ChevronRight aria-hidden className="size-4 shrink-0 text-muted" />
+                        </button>
+                      ) : (
+                        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm">{body}</div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           ) : (
             <Empty>
               Nenhuma encomenda. Use <b>Pedido</b> quando ela pedir algo que você não tem.

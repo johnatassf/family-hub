@@ -132,7 +132,7 @@ const toneDot: Record<Todo['tone'], string> = { danger: 'bg-danger', warn: 'bg-w
 function TodoList({ items, onOpen }: { items: Todo[]; onOpen?: (t: Todo) => void }) {
   if (!items.length) return <Empty>Nada pendente por hoje. ✨</Empty>;
   return (
-    <ul className="grid gap-2">
+    <ul className="grid grid-cols-1 gap-2">
       {items.map((t) => (
         <li key={t.key} className="flex min-w-0 items-center gap-3 rounded-xl border border-line bg-page/60 px-3 py-2.5">
           <span aria-hidden className={cx('size-2.5 shrink-0 rounded-full', toneDot[t.tone])} />
@@ -416,11 +416,11 @@ export function Dashboard() {
             </Card>
             <Card title={`Vendas por marca · ${period.label}`}>
               {byBrand.length ? (
-                <ul className="-mr-2 grid max-h-80 gap-3 overflow-y-auto pr-2">
+                <ul className="-mr-2 grid max-h-80 grid-cols-1 gap-3 overflow-y-auto pr-2">
                   {byBrand.map((b) => (
-                    <li key={b.brand} className="grid gap-1.5">
+                    <li key={b.brand} className="grid min-w-0 gap-1.5">
                       <span className="flex items-center justify-between gap-3 text-sm">
-                        <span className="flex items-center gap-2 text-ink">
+                        <span className="flex min-w-0 items-center gap-2 truncate text-ink">
                           <BrandDot brand={b.brand === NO_BRAND ? null : b.brand} />
                           {b.brand}
                         </span>
@@ -456,16 +456,17 @@ export function Dashboard() {
             </Card>
             <Card title={`Mais vendidos em ${formatMonth(month)}`}>
               {data.topProducts.length ? (
-                <ol className="grid gap-2 text-sm">
+                // grid-cols-1 (= minmax(0, 1fr)) e min-w-0: sem isso o nome comprido alargava a coluna e passava da tela no celular.
+                <ol className="grid grid-cols-1 gap-2 text-sm">
                   {data.topProducts.map((p, i) => (
-                    <li key={p.name} className="flex items-center justify-between gap-3 border-b border-line/60 py-1.5">
-                      <span className="flex min-w-0 items-center gap-2.5">
+                    <li key={p.name} className="flex min-w-0 items-center justify-between gap-3 border-b border-line/60 py-1.5">
+                      <span className="flex min-w-0 flex-1 items-center gap-2.5">
                         <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-xs font-bold text-accent">{i + 1}</span>
-                        <span className="truncate text-ink-2">
+                        <span className="min-w-0 truncate text-ink-2" title={p.name}>
                           {p.qty}× {p.name}
                         </span>
                       </span>
-                      <span className="text-ink tabular-nums">{formatBRL(p.revenueCents)}</span>
+                      <span className="shrink-0 text-ink tabular-nums">{formatBRL(p.revenueCents)}</span>
                     </li>
                   ))}
                 </ol>
@@ -478,11 +479,11 @@ export function Dashboard() {
           <div className="grid gap-4 lg:grid-cols-2">
             <Card title="Estoque baixo">
               {data.lowStock.length ? (
-                <ul className="grid gap-2 text-sm">
+                <ul className="grid grid-cols-1 gap-2 text-sm">
                   {data.lowStock.map((p) => (
-                    <li key={p.id} className="flex justify-between gap-3">
-                      <span className="text-ink-2">{p.name}</span>
-                      <span className={p.stockQty <= 0 ? 'font-semibold text-danger' : 'font-semibold text-warn'}>
+                    <li key={p.id} className="flex min-w-0 justify-between gap-3">
+                      <span className="min-w-0 break-words text-ink-2">{p.name}</span>
+                      <span className={cx('shrink-0', p.stockQty <= 0 ? 'font-semibold text-danger' : 'font-semibold text-warn')}>
                         {p.stockQty} (mín. {p.minStock})
                       </span>
                     </li>
@@ -494,16 +495,16 @@ export function Dashboard() {
             </Card>
             <Card title={`Aniversariantes de ${formatMonth(month)}`}>
               {data.birthdays.length ? (
-                <ul className="grid gap-2 text-sm">
+                <ul className="grid grid-cols-1 gap-2 text-sm">
                   {data.birthdays.map((c) => {
                     const link = whatsappLink(c.phone, `Oi, ${c.name.split(' ')[0]}! Feliz aniversário! 🎉 Separei umas sugestões de presente especiais pra você esse mês.`);
                     return (
-                      <li key={c.id} className="flex justify-between gap-3">
-                        <Link to={`/loja/clientes/${c.id}`} className="text-ink-2 hover:text-ink hover:underline">
+                      <li key={c.id} className="flex min-w-0 justify-between gap-3">
+                        <Link to={`/loja/clientes/${c.id}`} className="min-w-0 truncate text-ink-2 hover:text-ink hover:underline">
                           {c.name} · {c.birthday.slice(3)}/{c.birthday.slice(0, 2)}
                         </Link>
                         {link && (
-                          <a href={link} target="_blank" rel="noreferrer" className="font-semibold text-accent hover:underline">
+                          <a href={link} target="_blank" rel="noreferrer" className="shrink-0 font-semibold text-accent hover:underline">
                             Mandar parabéns
                           </a>
                         )}

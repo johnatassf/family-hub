@@ -2,12 +2,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Button, Card, ChevronDown, Empty, FilterBar, Loading, Notice, PageHeader, Pill, Plus, SearchField, Select, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, whatsappLink } from '@familia/ui';
+import { Button, Card, ChevronDown, ChevronRight, Empty, FilterBar, Loading, Notice, PageHeader, Pill, Plus, SearchField, Select, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, whatsappLink } from '@familia/ui';
 import { type BrandOrder, ORDER_STATUS_LABEL, type OrderItem, type OrderStatus, formatBRL } from '../../shared';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
 import { RowMenu, Tabs } from '../menu';
-import { DeliverModal, NewOrderModal, PlaceOrderModal, ReceiveModal, arrivedMessage, useByCustomer } from '../orders';
+import { DeliverModal, EditOrderModal, NewOrderModal, type OrderToEdit, PlaceOrderModal, ReceiveModal, arrivedMessage, useByCustomer } from '../orders';
 
 type Aba = 'clientes' | 'pedir' | 'marca' | 'entregar';
 const ABAS: Aba[] = ['clientes', 'pedir', 'marca', 'entregar'];
@@ -60,6 +60,8 @@ export function Orders() {
     items: OrderItem[];
   } | null>(null);
   const [receiving, setReceiving] = useState<BrandOrder | null>(null);
+  // Editar pedido: guarda só de quem é; os itens vêm da lista atual (sem filtro), para nunca editar uma foto velha.
+  const [editing, setEditing] = useState<Omit<OrderToEdit, 'items'> | null>(null);
   const [delivering, setDelivering] = useState<{
     customerId: string;
     name: string;
@@ -108,25 +110,39 @@ export function Orders() {
   const placed = (brandOrders.data ?? []).filter((o) => o.status === 'placed');
   const received = (brandOrders.data ?? []).filter((o) => o.status === 'received').slice(0, 10);
 
+  const openEdit = (customerId: string | null, name: string, extra: Pick<OrderToEdit, 'focusId' | 'add'> = {}) => setEditing({ customerId, customerName: name, ...extra });
+  const editingItems = editing
+    ? (items.data ?? []).filter((i) => i.customerId === editing.customerId && i.status !== 'delivered' && i.status !== 'canceled')
+    : [];
+
   const itemActions = (i: OrderItem) =>
-    canWrite && (i.status === 'pending' || i.status === 'unavailable') ? (
+    canWrite && i.status !== 'delivered' && i.status !== 'canceled' ? (
       <RowMenu
         label={`Ações de ${i.description}`}
         actions={[
           {
+            label: i.status === 'ordered' || i.status === 'arrived' ? 'Editar preço ou observação' : 'Editar item',
+            onSelect: () => openEdit(i.customerId, i.customerName ?? 'Loja', { focusId: i.id }),
+          },
+          {
+            label: i.customerId ? `Acrescentar ao pedido de ${(i.customerName ?? '').split(' ')[0]}` : 'Acrescentar à reposição',
+            onSelect: () => openEdit(i.customerId, i.customerName ?? 'Loja', { add: true }),
+          },
+          {
             label: 'Marcar em falta',
             onSelect: () => patch.mutate({ id: i.id, status: 'unavailable' }),
-            hidden: i.status === 'unavailable',
+            hidden: i.status !== 'pending',
           },
           {
             label: 'Voltar para a pedir',
             onSelect: () => patch.mutate({ id: i.id, status: 'pending' }),
-            hidden: i.status === 'pending',
+            hidden: i.status !== 'unavailable',
           },
           {
             label: 'Cancelar item',
             danger: true,
             onSelect: () => confirm(`Cancelar “${i.description}”?`) && patch.mutate({ id: i.id, status: 'canceled' }),
+            hidden: i.status !== 'pending' && i.status !== 'unavailable',
           },
         ]}
       />
@@ -236,11 +252,24 @@ export function Orders() {
                           <ItemLine key={i.id} i={i} actions={itemActions(i)} />
                         ))}
                       </ul>
-                      {g.customerId && (
-                        <Link to={`/loja/clientes/${g.customerId}?aba=pedidos`} className="mt-1 inline-block text-xs font-semibold text-accent hover:underline">
-                          Abrir ficha
-                        </Link>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2 py-2">
+                        {canWrite && (
+                          <>
+                            <Button size="sm" variant="outline" onClick={() => openEdit(g.customerId, g.name)}>
+                              Editar pedido
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => openEdit(g.customerId, g.name, { add: true })}>
+                              <Plus aria-hidden className="size-3.5" strokeWidth={2.4} />
+                              Adicionar item
+                            </Button>
+                          </>
+                        )}
+                        {g.customerId && (
+                          <Link to={`/loja/clientes/${g.customerId}?aba=pedidos`} className="ml-auto inline-flex min-h-9 items-center gap-0.5 px-1 text-xs font-semibold text-accent hover:underline">
+                            Abrir ficha <ChevronRight aria-hidden className="size-3.5" />
+                          </Link>
+                        )}
+                      </div>
                     </div>
                   )}
                 </li>
@@ -318,7 +347,7 @@ export function Orders() {
                   </div>
                   <ul className="mt-1 divide-y divide-line/70">
                     {o.items.map((i) => (
-                      <ItemLine key={i.id} i={i} showCustomer />
+                      <ItemLine key={i.id} i={i} showCustomer actions={itemActions(i)} />
                     ))}
                   </ul>
                 </section>
@@ -395,7 +424,7 @@ export function Orders() {
                 </div>
                 <ul className="divide-y divide-line/70">
                   {g.items.map((i) => (
-                    <ItemLine key={i.id} i={i} />
+                    <ItemLine key={i.id} i={i} actions={itemActions(i)} />
                   ))}
                 </ul>
               </section>
@@ -410,6 +439,13 @@ export function Orders() {
 
       {creating && <NewOrderModal customerId={params.get('cliente') ?? undefined} onClose={() => setCreating(false)} />}
       {placing && <PlaceOrderModal brand={placing.brand} items={placing.items} onClose={() => setPlacing(null)} />}
+      {editing && (
+        <EditOrderModal
+          key={`${editing.customerId}-${editing.focusId ?? ''}-${editing.add ? 1 : 0}`}
+          order={{ ...editing, items: editingItems }}
+          onClose={() => setEditing(null)}
+        />
+      )}
       {receiving && <ReceiveModal order={receiving} onClose={() => setReceiving(null)} />}
       {delivering && <DeliverModal customerId={delivering.customerId} customerName={delivering.name} phone={delivering.phone} items={delivering.items} onClose={() => setDelivering(null)} />}
     </>
