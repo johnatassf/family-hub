@@ -1,4 +1,4 @@
-import type { CoreEnv, ModuleHooks } from '@familia/core';
+import { CRON, type CoreEnv, type ModuleHooks } from '@familia/core';
 import { type FinanceEnv, pluggyFromEnv } from './env';
 import { financeRoutes } from './routes';
 import { deleteAtPluggy } from './service';
@@ -59,7 +59,9 @@ export const financeModule = {
   basePath: '/finance',
   routes: financeRoutes,
   hooks,
-  async scheduled(env: FinanceEnv) {
+  /** Sincronização diária das conexões. */
+  async scheduled(env: FinanceEnv, cron: string) {
+    if (cron !== CRON.daily) return;
     if (!env.PLUGGY_CLIENT_ID || !env.PLUGGY_CLIENT_SECRET) return;
     const results = await syncDueItems(env.DB, pluggyFromEnv(env));
     if (results.length) console.log('[finance] cron', JSON.stringify(results));

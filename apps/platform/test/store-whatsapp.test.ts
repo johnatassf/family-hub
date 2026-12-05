@@ -1,7 +1,7 @@
 // WhatsApp da loja (#25): chave do conector, filtro de clientes, fila de envio, situação e pedido pela conversa.
 import { SELF } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { type Session, ORIGIN, api, invite, json, ownerWith2fa, signUp } from './helpers';
+import { type Session, ORIGIN, api, invite, json, ownerWith2fa, runMinuteCron, signUp } from './helpers';
 
 let lari: Session;
 let ana: Session;
@@ -140,6 +140,8 @@ describe('conector do WhatsApp', () => {
       body: pdf,
       headers: { 'Content-Type': 'application/pdf', Origin: ORIGIN, Cookie: lari.cookie, 'cf-connecting-ip': '198.51.100.77' },
     });
+    // A leitura é do servidor, na rotina a cada minuto.
+    await runMinuteCron();
 
     const clarita = (await post(`${base()}/customers`, { name: 'Clarita', phone: '11 98888-7777' })).id;
     const { key } = await post(`${base()}/whatsapp/key`);

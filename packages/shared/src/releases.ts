@@ -13,6 +13,20 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '1.6',
+    date: '2026-12-05',
+    title: 'Fiado parcelado e revista lida em segundo plano',
+    items: [
+      'Loja · Fiado parcelado: na venda (e ao editar a venda), escolha em quantas vezes a cliente vai pagar, de 1 a 12. As parcelas caem no mesmo dia de cada mês, e dá para trocar a data de qualquer uma (ex.: a 2ª no dia 15).',
+      'Loja · O que a cliente paga quita as parcelas em ordem; o “vence” passa a ser a data da próxima parcela e o “Receber” já sugere o valor dela. Vencido conta só as parcelas vencidas.',
+      'Loja · A receber e ficha da cliente: “Previsão de recebimento” mostra quanto entra em cada mês, e cada venda mostra as parcelas (paga, pagou parte ou em aberto). O recibo no WhatsApp leva as datas das parcelas.',
+      'Loja · Revistas: o envio do PDF leva só alguns segundos; quem lê a revista é o servidor. Dá para fechar a tela e continuar usando o app.',
+      'Loja · Revistas: quando a IA falha por um motivo passageiro (sobrecarga, limite por minuto, conexão), o servidor tenta de novo sozinho mais 3 vezes (depois de 1, 3 e 10 minutos), sem você precisar clicar.',
+      'Loja · Revistas: quando a revista termina, aparece um aviso “Revista pronta” em qualquer tela da loja; com o app em segundo plano, vira notificação do aparelho (se você permitir).',
+      'Loja · Revistas: produtos com nome genérico na revista (“Refil”, “Regular”, “Kit”) agora entram com o nome completo (ex.: “Tododia Algodão Hidratante Corporal Refil”), para achar na busca. Revista antiga com nomes incompletos mostra um aviso e o botão “Ler de novo”.',
+    ],
+  },
+  {
     version: '1.5',
     date: '2026-12-05',
     title: 'Editar pedido e janelas de tamanho fixo',

@@ -1,5 +1,5 @@
-// Revista do ciclo (#17): sobe o PDF, o navegador corta em partes de 12 páginas, a IA lê cada parte (foco nas promoções)
-// e os itens são ligados aos produtos do cadastro. O PDF das revistas mais recentes fica guardado para abrir a página.
+// Revista do ciclo (#17): sobe o PDF, o navegador corta em partes de 12 páginas e envia; o servidor lê cada parte com a IA
+// em segundo plano (#29: tenta de novo sozinho e o app avisa quando termina) e os itens são ligados aos produtos do cadastro. O PDF das revistas mais recentes fica guardado para abrir a página.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -27,7 +27,7 @@ import {
   tdClass,
   thClass,
 } from '@familia/ui';
-import { CATALOG_PART_PAGES, CATEGORIES, type Catalog, type CatalogItem, type Product, formatBRL, matchProduct } from '../../shared';
+import { CATALOG_PART_PAGES, CATEGORIES, type Catalog, type CatalogItem, type Product, formatBRL, isGenericName, matchProduct } from '../../shared';
 import { type PartResult, todayBR } from '../api';
 import { BrandDot, useBrands } from '../brands';
 import { useBiz } from '../context';
@@ -44,10 +44,10 @@ const smallOutlineBtn = 'inline-flex min-h-8 items-center rounded-lg border bord
 const MAX_PART_BYTES = 18 * 1024 * 1024;
 
 type Failure = { pages: string; error: string };
-type Progress = { done: number; total: number; items: number; errors: number; current?: string; failures: Failure[] };
+/** Envio das partes (o navegador corta o PDF e manda; quem lê é o servidor). */
+type Progress = { done: number; total: number; errors: number; current?: string; failures: Failure[] };
 
-
-/** Corta o PDF nas partes pedidas e envia uma a uma (2 por vez), lendo cada uma. */
+/** Corta o PDF nas partes pedidas e envia (2 por vez). A leitura fica na fila do servidor. */
 async function uploadParts(
   file: File,
   parts: { part: number; firstPage: number; lastPage: number }[],
@@ -56,7 +56,7 @@ async function uploadParts(
 ) {
   const { PDFDocument } = await import('pdf-lib');
   const src = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
-  const progress: Progress = { done: 0, total: parts.length, items: 0, errors: 0, failures: [] };
+  const progress: Progress = { done: 0, total: parts.length, errors: 0, failures: [] };
   onProgress({ ...progress });
   const queue = [...parts];
   const worker = async () => {
@@ -71,20 +71,19 @@ async function uploadParts(
       const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' });
       progress.current = `páginas ${p.firstPage}–${p.lastPage}`;
       onProgress({ ...progress });
-      let r: PartResult;
-      if (blob.size > MAX_PART_BYTES) r = { part: p.part, status: 'error', items: 0, error: 'Parte grande demais para ler (imagens pesadas).' };
+      let error: string | null = null;
+      if (blob.size > MAX_PART_BYTES) error = 'Parte grande demais para ler (imagens pesadas).';
       else {
         try {
-          r = await upload(p.part, blob);
+          await upload(p.part, blob);
         } catch (e) {
-          r = { part: p.part, status: 'error', items: 0, error: errorMessage(e) };
+          error = errorMessage(e);
         }
       }
       progress.done += 1;
-      progress.items += r.items;
-      if (r.status === 'error') {
+      if (error) {
         progress.errors += 1;
-        progress.failures = [...progress.failures, { pages: `páginas ${p.firstPage}–${p.lastPage}`, error: r.error ?? 'Falha na leitura.' }];
+        progress.failures = [...progress.failures, { pages: `páginas ${p.firstPage}–${p.lastPage}`, error }];
       }
       onProgress({ ...progress });
     }
@@ -97,6 +96,11 @@ async function countPages(file: File) {
   const { PDFDocument } = await import('pdf-lib');
   const doc = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
   return doc.getPageCount();
+}
+
+/** Pede, uma vez, para avisar com notificação do aparelho quando a revista terminar (só com o app aberto). */
+function askToNotify() {
+  if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission().catch(() => undefined);
 }
 
 /** O motivo de cada parte que falhou; quando todas falharam pelo mesmo motivo, ele aparece uma vez só. */
@@ -124,20 +128,70 @@ function FailureList({ failures }: { failures: Failure[] }) {
   );
 }
 
-function ProgressBar({ p }: { p: Progress }) {
+function Bar({ done, total }: { done: number; total: number }) {
+  return (
+    <div className="h-2.5 overflow-hidden rounded-full bg-card-2" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
+      <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${Math.round((done / Math.max(1, total)) * 100)}%` }} />
+    </div>
+  );
+}
+
+/** Andamento do envio das partes. */
+function UploadBar({ p }: { p: Progress }) {
   return (
     <div className="grid gap-1.5">
-      <div className="h-2.5 overflow-hidden rounded-full bg-card-2" role="progressbar" aria-valuemin={0} aria-valuemax={p.total} aria-valuenow={p.done}>
-        <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${Math.round((p.done / Math.max(1, p.total)) * 100)}%` }} />
-      </div>
+      <Bar done={p.done} total={p.total} />
       <p className="text-xs text-muted">
-        {p.done} de {p.total} parte(s) lidas · {p.items} produto(s)
-        {p.errors > 0 && <span className="text-danger"> · {p.errors} com erro (dá para tentar de novo)</span>}
-        {p.done < p.total && p.current && ` · lendo ${p.current}…`}
+        {p.done} de {p.total} parte(s) enviadas
+        {p.errors > 0 && <span className="text-danger"> · {p.errors} não foram enviadas</span>}
+        {p.done < p.total && p.current && ` · enviando ${p.current}…`}
       </p>
       <FailureList failures={p.failures} />
     </div>
   );
+}
+
+const hhmm = (iso: string) => new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' }).format(new Date(iso));
+
+/** Andamento da leitura no servidor (vem da lista de revistas, que se atualiza enquanto há parte na fila). */
+export function readingOf(c: Catalog) {
+  const sent = c.parts.filter((p) => p.hasFile || p.status !== 'pending');
+  const queued = c.parts.filter((p) => p.status === 'pending' && p.hasFile);
+  const retry = queued.filter((p) => p.nextTryAt && !p.reading).map((p) => p.nextTryAt!).sort();
+  return {
+    sent: sent.length,
+    read: sent.filter((p) => p.status !== 'pending').length,
+    reading: queued.filter((p) => p.reading).length,
+    queued: queued.length,
+    retryAt: retry[0] ?? null,
+    /** Motivo da última falha das partes que vão ser tentadas de novo. */
+    retryReason: queued.find((p) => p.error)?.error ?? null,
+  };
+}
+
+function ReadingBar({ c }: { c: Catalog }) {
+  const r = readingOf(c);
+  return (
+    <div className="grid gap-1.5">
+      <Bar done={r.read} total={r.sent} />
+      <p className="text-xs text-muted">
+        {r.read} de {r.sent} parte(s) lidas · {c.items} produto(s)
+        {r.reading > 0 && ` · lendo ${r.reading}…`}
+        {r.retryAt && <span className="text-warn-ink"> · vou tentar de novo às {hhmm(r.retryAt)}</span>}
+      </p>
+      {r.retryAt && r.retryReason && <p className="text-xs text-muted">Última falha: {r.retryReason}</p>}
+    </div>
+  );
+}
+
+/** Lista de revistas que se atualiza sozinha enquanto alguma parte está na fila do servidor. */
+function useCatalogs() {
+  const { api, key } = useBiz();
+  return useQuery({
+    queryKey: [...key, 'catalogs'],
+    queryFn: api.catalogs,
+    refetchInterval: (q) => (q.state.data?.some((c) => readingOf(c).queued > 0) ? 8000 : false),
+  });
 }
 
 // ---------- Nova revista ----------
@@ -155,6 +209,7 @@ function NewCatalogModal({ onDone }: { onDone: (id?: string) => void }) {
   const [title, setTitle] = useState('');
   const [progress, setProgress] = useState<Progress | null>(null);
   const [created, setCreated] = useState<string | null>(null);
+  const catalog = useCatalogs().data?.find((c) => c.id === created);
   const brandCycles = cycles.filter((c) => c.brand === brand).slice(0, 6);
   const pick = async (f: File | undefined) => {
     setFile(f ?? null);
@@ -166,33 +221,37 @@ function NewCatalogModal({ onDone }: { onDone: (id?: string) => void }) {
   const run = useMutation({
     mutationFn: async () => {
       if (!file || !pages) throw new Error('Escolha o PDF da revista.');
+      askToNotify();
       const c = await api.createCatalog({ brand, cycleId: cycleId || null, title: title.trim(), fileName: file.name, pages });
       setCreated(c.id);
       qc.invalidateQueries({ queryKey: [...key, 'catalogs'] });
       return uploadParts(file, c.parts, (part, pdf) => api.uploadCatalogPart(c.id, part, pdf), setProgress);
     },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: [...key, 'catalogs'] });
-      qc.invalidateQueries({ queryKey: [...key, 'products'] });
-    },
+    onSettled: () => qc.invalidateQueries({ queryKey: key }),
   });
-  const finished = run.isSuccess;
+  const sent = run.isSuccess;
+  const busy = run.isPending;
   return (
     <Modal
       title="Nova revista"
-      onClose={() => !run.isPending && onDone(created ?? undefined)}
+      onClose={() => !busy && onDone(created ?? undefined)}
       footer={
-        finished ? (
-          <Button type="button" onClick={() => onDone(created ?? undefined)}>
-            Ver produtos da revista
-          </Button>
+        sent ? (
+          <>
+            <Button type="button" variant="outline" onClick={() => onDone()}>
+              Fechar
+            </Button>
+            <Button type="button" onClick={() => onDone(created ?? undefined)}>
+              Ver a revista
+            </Button>
+          </>
         ) : (
           <>
-            <Button type="button" variant="outline" disabled={run.isPending} onClick={() => onDone(created ?? undefined)}>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => onDone(created ?? undefined)}>
               Cancelar
             </Button>
-            <Button type="submit" form={formId} loading={run.isPending} disabled={!file || !pages || !brand}>
-              Ler revista
+            <Button type="submit" form={formId} loading={busy} disabled={!file || !pages || !brand}>
+              Enviar revista
             </Button>
           </>
         )
@@ -207,18 +266,18 @@ function NewCatalogModal({ onDone }: { onDone: (id?: string) => void }) {
         }}
       >
         <Field label="PDF da revista" hint={pages ? `${pages} página(s) · ${Math.ceil(pages / CATALOG_PART_PAGES)} parte(s) de até ${CATALOG_PART_PAGES} páginas` : 'O arquivo é cortado aqui no aparelho e enviado em partes.'}>
-          <Input type="file" accept="application/pdf" disabled={run.isPending || finished} onChange={(e) => void pick(e.target.files?.[0])} />
+          <Input type="file" accept="application/pdf" disabled={busy || sent} onChange={(e) => void pick(e.target.files?.[0])} />
         </Field>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Marca">
-            <Select className="w-full" value={brand} disabled={run.isPending || finished} onChange={(e) => (setBrand(e.target.value), setCycleId(''))}>
+            <Select className="w-full" value={brand} disabled={busy || sent} onChange={(e) => (setBrand(e.target.value), setCycleId(''))}>
               {brands.active.map((b) => (
                 <option key={b.id}>{b.name}</option>
               ))}
             </Select>
           </Field>
           <Field label="Ciclo" hint="Deixe em branco: a IA lê o ciclo e a validade na capa (se não der, pergunto depois).">
-            <Select className="w-full" value={cycleId} disabled={run.isPending || finished} onChange={(e) => setCycleId(e.target.value)}>
+            <Select className="w-full" value={cycleId} disabled={busy || sent} onChange={(e) => setCycleId(e.target.value)}>
               <option value="">Ler da revista</option>
               {brandCycles.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -229,13 +288,26 @@ function NewCatalogModal({ onDone }: { onDone: (id?: string) => void }) {
           </Field>
         </div>
         <Field label="Nome">
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={120} disabled={run.isPending || finished} placeholder="ex.: Natura ciclo 17" />
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={120} disabled={busy || sent} placeholder="ex.: Natura ciclo 17" />
         </Field>
         {pages && !progress && (
-          <p className="text-xs text-muted">A leitura leva uns segundos por parte. Deixe esta tela aberta até terminar; se fechar, dá para continuar depois escolhendo o mesmo PDF.</p>
+          <p className="text-xs text-muted">
+            Deixe a tela aberta só enquanto as partes são enviadas (alguns segundos). A leitura é feita no servidor: depois do envio dá para fechar, e o app avisa
+            quando a revista estiver pronta.
+          </p>
         )}
-        {progress && <ProgressBar p={progress} />}
-        {finished && progress && <Notice tone={progress.errors ? 'warn' : 'success'}>Pronto: {progress.items} produto(s) lidos.{progress.errors ? ' Algumas partes falharam: abra a revista e tente de novo.' : ''}</Notice>}
+        {progress && !sent && <UploadBar p={progress} />}
+        {sent && progress && (
+          <>
+            <Notice tone={progress.errors ? 'warn' : 'success'}>
+              {progress.errors
+                ? `${progress.done - progress.errors} de ${progress.total} parte(s) enviadas. As que faltam podem ser enviadas depois em “Continuar leitura”.`
+                : 'Revista enviada. Pode fechar esta tela: a leitura continua no servidor e o app avisa quando terminar.'}
+            </Notice>
+            <FailureList failures={progress.failures} />
+            {catalog && <ReadingBar c={catalog} />}
+          </>
+        )}
         {run.isError && (
           <Notice tone={run.error instanceof ApiError && run.error.code === 'AI_NOT_CONFIGURED' ? 'info' : 'error'}>{errorMessage(run.error)}</Notice>
         )}
@@ -244,46 +316,25 @@ function NewCatalogModal({ onDone }: { onDone: (id?: string) => void }) {
   );
 }
 
-/** Continua uma revista que parou no meio: escolhe o mesmo PDF e envia só as partes que faltam. */
+/** Continua uma revista que parou no meio: põe na fila o que já está guardado e envia as partes que faltam. */
 function ResumeModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void }) {
   const { api, key } = useBiz();
   const qc = useQueryClient();
   const [progress, setProgress] = useState<Progress | null>(null);
+  const live = useCatalogs().data?.find((c) => c.id === catalog.id) ?? catalog;
   const missing = catalog.parts.filter((p) => p.status !== 'done' && !p.hasFile);
-  const reread = catalog.parts.filter((p) => p.status !== 'done' && p.hasFile);
+  const reread = catalog.parts.filter((p) => p.status === 'error' && p.hasFile);
   const run = useMutation({
     mutationFn: async (file: File | null) => {
-      const total = missing.length + reread.length;
-      const prog: Progress = { done: 0, total, items: 0, errors: 0, failures: [] };
-      setProgress({ ...prog });
-      // Partes cujo arquivo já está guardado: só relê.
-      for (const p of reread) {
-        prog.current = `páginas ${p.firstPage}–${p.lastPage}`;
-        setProgress({ ...prog });
-        const r = await api.rereadCatalogPart(catalog.id, p.part).catch((e): PartResult => ({ part: p.part, status: 'error', items: 0, error: errorMessage(e) }));
-        prog.done += 1;
-        prog.items += r.items;
-        if (r.status === 'error') {
-          prog.errors += 1;
-          prog.failures = [...prog.failures, { pages: `páginas ${p.firstPage}–${p.lastPage}`, error: r.error ?? 'Falha na leitura.' }];
-        }
-        setProgress({ ...prog });
-      }
-      if (missing.length) {
-        if (!file) throw new Error('Escolha o PDF da revista.');
-        const pages = await countPages(file);
-        if (pages !== catalog.pages) throw new Error(`Esse PDF tem ${pages} páginas; a revista tinha ${catalog.pages}. É o mesmo arquivo?`);
-        const r = await uploadParts(file, missing, (part, pdf) => api.uploadCatalogPart(catalog.id, part, pdf), (p) =>
-          setProgress({ ...p, done: prog.done + p.done, total, items: prog.items + p.items, errors: prog.errors + p.errors, failures: [...prog.failures, ...p.failures] }),
-        );
-        prog.done += r.done;
-        prog.items += r.items;
-        prog.errors += r.errors;
-        prog.failures = [...prog.failures, ...r.failures];
-      }
-      return prog;
+      askToNotify();
+      if (reread.length) await api.rereadCatalog(catalog.id);
+      if (!missing.length) return null;
+      if (!file) throw new Error('Escolha o PDF da revista.');
+      const pages = await countPages(file);
+      if (pages !== catalog.pages) throw new Error(`Esse PDF tem ${pages} páginas; a revista tinha ${catalog.pages}. É o mesmo arquivo?`);
+      return uploadParts(file, missing, (part, pdf) => api.uploadCatalogPart(catalog.id, part, pdf), setProgress);
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: [...key, 'catalogs'] }),
+    onSettled: () => qc.invalidateQueries({ queryKey: key }),
   });
   return (
     <Modal
@@ -298,11 +349,13 @@ function ResumeModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void
       <div className="grid gap-3">
         <p className="text-sm text-ink-2">
           {missing.length > 0 && `${missing.length} parte(s) ainda não foram enviadas: escolha o mesmo PDF. `}
-          {reread.length > 0 && `${reread.length} parte(s) deram erro e serão lidas de novo.`}
+          {reread.length > 0 && `${reread.length} parte(s) deram erro e vão para a fila de novo.`}
+          {!missing.length && !reread.length && 'As partes que faltam já estão na fila do servidor.'}
         </p>
         {missing.length > 0 ? (
           <Input type="file" accept="application/pdf" disabled={run.isPending || run.isSuccess} onChange={(e) => e.target.files?.[0] && run.mutate(e.target.files[0])} />
         ) : (
+          reread.length > 0 &&
           !run.isSuccess && (
             <div>
               <Button type="button" loading={run.isPending} onClick={() => run.mutate(null)}>
@@ -311,7 +364,14 @@ function ResumeModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void
             </div>
           )
         )}
-        {progress && <ProgressBar p={progress} />}
+        {progress && !run.isSuccess && <UploadBar p={progress} />}
+        {run.isSuccess && (
+          <>
+            <Notice tone="success">Na fila. Pode fechar: o servidor lê sozinho e o app avisa quando terminar.</Notice>
+            {progress && <FailureList failures={progress.failures} />}
+            <ReadingBar c={live} />
+          </>
+        )}
         {run.isError && <Notice tone="error">{errorMessage(run.error)}</Notice>}
       </div>
     </Modal>
@@ -420,14 +480,31 @@ function CycleModal({ catalog, onDone }: { catalog: Catalog; onDone: () => void 
 const statusOf = (c: Catalog) => {
   const done = c.parts.filter((p) => p.status === 'done').length;
   const errors = c.parts.filter((p) => p.status === 'error').length;
-  return { done, errors, complete: done === c.parts.length };
+  const r = readingOf(c);
+  return {
+    done,
+    errors,
+    complete: done === c.parts.length,
+    /** Partes na fila do servidor (lendo ou esperando a vez). */
+    queued: r.queued,
+    /** Tem parte com erro ou que nunca foi enviada: dá para continuar. */
+    resumable: c.parts.some((p) => p.status === 'error' || (p.status === 'pending' && !p.hasFile)),
+  };
 };
+
+/** Situação da leitura em uma etiqueta. */
+function ReadingPill({ c }: { c: Catalog }) {
+  const s = statusOf(c);
+  if (s.complete) return <Pill tone="accent">completa</Pill>;
+  if (s.queued) return <Pill tone="warn">{`lendo ${s.done}/${c.parts.length}`}</Pill>;
+  return <Pill tone={s.errors ? 'danger' : 'warn'}>{`${s.done}/${c.parts.length} partes${s.errors ? ` · ${s.errors} erro(s)` : ''}`}</Pill>;
+}
 
 function CatalogList() {
   const { api, key, canWrite } = useBiz();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const list = useQuery({ queryKey: [...key, 'catalogs'], queryFn: api.catalogs });
+  const list = useCatalogs();
   const usage = useQuery({ queryKey: [...key, 'ai-usage'], queryFn: api.aiUsage }).data;
   const [creating, setCreating] = useState(false);
   const [resuming, setResuming] = useState<Catalog | null>(null);
@@ -435,7 +512,7 @@ function CatalogList() {
   const del = useMutation({ mutationFn: (id: string) => api.deleteCatalog(id), onSuccess: () => qc.invalidateQueries({ queryKey: key }) });
   const actions = (c: Catalog) => [
     { label: 'Ver produtos', to: `/loja/revistas/${c.id}` },
-    { label: 'Continuar leitura', onSelect: () => setResuming(c), hidden: !canWrite || statusOf(c).complete },
+    { label: 'Continuar leitura', onSelect: () => setResuming(c), hidden: !canWrite || !statusOf(c).resumable },
     { label: 'Até quando vale', onSelect: () => setDating(c), hidden: !canWrite },
     { label: 'Excluir', danger: true, hidden: !canWrite, onSelect: () => confirm(`Excluir a revista “${c.title}” e o que foi lido dela?`) && del.mutate(c.id) },
   ];
@@ -483,7 +560,7 @@ function CatalogList() {
                     </span>
                     <span className="flex shrink-0 flex-col items-end gap-1">
                       <ValidityPill c={c} />
-                      {!s.complete && <Pill tone={s.errors ? 'danger' : 'warn'}>{`${s.done}/${c.parts.length} partes`}</Pill>}
+                      {!s.complete && <ReadingPill c={c} />}
                     </span>
                   </Link>
                   <RowMenu label={`Ações de ${c.title}`} actions={actions(c)} />
@@ -533,13 +610,7 @@ function CatalogList() {
                       <td className={cx(tdClass, 'text-right tabular-nums')}>{c.promos}</td>
                       <td className={cx(tdClass, 'text-right tabular-nums')}>{c.linked}</td>
                       <td className={tdClass}>
-                        {s.complete ? (
-                          <Pill tone="accent">completa</Pill>
-                        ) : (
-                          <Pill tone={s.errors ? 'danger' : 'warn'}>
-                            {s.done}/{c.parts.length} partes{s.errors ? ` · ${s.errors} erro(s)` : ''}
-                          </Pill>
-                        )}
+                        <ReadingPill c={c} />
                         {!c.filesKept && <span className="ml-1 text-xs text-muted">PDF não guardado</span>}
                       </td>
                       <td className={cx(tdClass, 'text-right')}>
@@ -668,9 +739,11 @@ function PriceCell({ i }: { i: CatalogItem }) {
 function CatalogDetail({ id }: { id: string }) {
   const { api, key, canWrite } = useBiz();
   const qc = useQueryClient();
-  const catalogs = useQuery({ queryKey: [...key, 'catalogs'], queryFn: api.catalogs });
+  const catalogs = useCatalogs();
   const catalog = catalogs.data?.find((c) => c.id === id);
-  const items = useQuery({ queryKey: [...key, 'catalogs', id, 'items'], queryFn: () => api.catalogItems(id) });
+  const queued = catalog ? statusOf(catalog).queued : 0;
+  // Enquanto o servidor lê, os produtos aparecem conforme cada parte termina.
+  const items = useQuery({ queryKey: [...key, 'catalogs', id, 'items'], queryFn: () => api.catalogItems(id), refetchInterval: queued ? 8000 : false });
   const [filter, setFilter] = useState<ItemFilter>('promo');
   const [search, setSearch] = useState('');
   const [linking, setLinking] = useState<CatalogItem | null>(null);
@@ -694,6 +767,14 @@ function CatalogDetail({ id }: { id: string }) {
   const unlink = useMutation({ mutationFn: (itemId: string) => api.linkCatalogItem(itemId, null), onSuccess: done });
   const applyPrice = useMutation({ mutationFn: (itemId: string) => api.applyCatalogPrice(itemId), onSuccess: (r) => (setNote(`Preço atualizado para ${formatBRL(r.priceCents)}.`), done()) });
   const relink = useMutation({ mutationFn: () => api.relinkCatalog(id), onSuccess: (r) => (setNote(r.linked ? `${r.linked} item(ns) ligados sozinhos.` : 'Nenhum item novo para ligar.'), done()) });
+  const rereadAll = useMutation({
+    mutationFn: () => (askToNotify(), api.rereadCatalog(id, true)),
+    onSuccess: (r) => (setNote(r.queued ? 'A revista inteira foi para a fila. O servidor lê sozinho e o app avisa quando terminar.' : 'O PDF desta revista não está mais guardado.'), done()),
+  });
+  const confirmReread = () =>
+    confirm('Ler a revista inteira de novo? Os produtos dela são trocados pelos da nova leitura e ligados de novo aos produtos do cadastro (pelo código e pelo nome).') &&
+    rereadAll.mutate();
+  const generic = useMemo(() => all.filter((i) => isGenericName(i.name)), [all]);
 
   /** Abre a página no PDF guardado (a janela abre antes, para o navegador não bloquear). */
   const openPage = async (page: number | null) => {
@@ -739,7 +820,7 @@ function CatalogDetail({ id }: { id: string }) {
       </Card>
     );
   const s = statusOf(catalog);
-  const error = items.error ?? unlink.error ?? applyPrice.error ?? relink.error;
+  const error = items.error ?? unlink.error ?? applyPrice.error ?? relink.error ?? rereadAll.error;
   return (
     <>
       <PageHeader
@@ -757,9 +838,14 @@ function CatalogDetail({ id }: { id: string }) {
         actions={
           canWrite && (
             <>
-              {!s.complete && (
+              {s.resumable && !s.queued && (
                 <button type="button" className={outlineBtn} onClick={() => setResuming(true)}>
                   Continuar leitura ({s.done}/{catalog.parts.length})
+                </button>
+              )}
+              {catalog.filesKept && !s.queued && s.done > 0 && (
+                <button type="button" className={outlineBtn} disabled={rereadAll.isPending} onClick={confirmReread}>
+                  Ler de novo
                 </button>
               )}
               <button type="button" className={outlineBtn} disabled={relink.isPending} onClick={() => relink.mutate()}>
@@ -771,9 +857,26 @@ function CatalogDetail({ id }: { id: string }) {
         }
       />
       {error && <Notice tone="error">{errorMessage(error)}</Notice>}
+      {s.queued > 0 && (
+        <div className="mb-3 grid gap-2 rounded-2xl border border-line bg-card px-3.5 py-3">
+          <p className="text-sm font-semibold text-ink">Lendo a revista no servidor</p>
+          <ReadingBar c={catalog} />
+          <p className="text-xs text-muted">Pode sair desta tela: o app avisa quando terminar. Se a IA falhar, o servidor tenta de novo sozinho mais 3 vezes.</p>
+        </div>
+      )}
+      {generic.length > 0 && !s.queued && (
+        <Notice tone="warn">
+          {generic.length} produto(s) ficaram com o nome incompleto (ex.: “{generic[0]!.name}”) e não aparecem quando você busca pelo nome.{' '}
+          {canWrite && catalog.filesKept && (
+            <button type="button" className="font-semibold underline" onClick={confirmReread}>
+              Ler a revista de novo
+            </button>
+          )}
+        </Notice>
+      )}
       {s.errors > 0 && (
         <div className="mb-3 grid gap-2">
-          <p className="text-sm font-semibold text-danger">{s.errors} parte(s) não foram lidas. Corrija o motivo abaixo e use “Continuar leitura”.</p>
+          <p className="text-sm font-semibold text-danger">{s.errors} parte(s) não foram lidas, mesmo tentando de novo. Corrija o motivo abaixo e use “Continuar leitura”.</p>
           <FailureList
             failures={catalog.parts
               .filter((p) => p.status === 'error')

@@ -6,6 +6,7 @@ import type {
   Business,
   Catalog,
   CatalogItem,
+  CatalogNews,
   CatalogOffer,
   Customer,
   Cycle,
@@ -51,7 +52,8 @@ export interface ProductInput {
 
 export type BrandInput = Partial<Omit<Brand, 'id' | 'products'>> & { name: string };
 export type CycleInput = Omit<Cycle, 'id' | 'brand'>;
-export type PartResult = { part: number; status: 'done' | 'error'; items: number; error: string | null };
+/** Parte enviada: desde o #29 volta 'pending' (a leitura é do servidor). */
+export type PartResult = { part: number; status: 'pending' | 'done' | 'error'; items: number; error: string | null };
 /** Item da nota já conferido; productId vazio = cadastrar novo. */
 export type ImportProductItem = {
   productId?: string | null;
@@ -95,9 +97,9 @@ export function storeApi(bid: string) {
     createCustomer: (c: { name: string; phone?: string | null; birthday?: string | null; notes?: string | null }) => apiFetch<{ id: string }>(`${b}/customers`, { method: 'POST', body: c }),
     updateCustomer: (id: string, c: { name?: string; phone?: string | null; birthday?: string | null; notes?: string | null }) => apiFetch(`${b}/customers/${enc(id)}`, { method: 'PATCH', body: c }),
     sales: (q: { month?: string; from?: string; to?: string; status?: Sale['status']; customerId?: string } = {}) => apiFetch<Sale[]>(`${b}/sales?${qs(q)}`),
-    createSale: (s: { date: string; customerId?: string | null; items: SaleItemInput[]; discountCents?: number; paymentMethod: PaymentMethod; dueDate?: string | null; notes?: string | null }) =>
+    createSale: (s: { date: string; customerId?: string | null; items: SaleItemInput[]; discountCents?: number; paymentMethod: PaymentMethod; dueDate?: string | null; installments?: { dueDate: string; amountCents: number }[] | null; notes?: string | null }) =>
       apiFetch<{ id: string; totalCents: number }>(`${b}/sales`, { method: 'POST', body: s }),
-    updateSale: (id: string, s: { date: string; customerId?: string | null; items: SaleItemInput[]; discountCents?: number; paymentMethod: PaymentMethod; dueDate?: string | null; notes?: string | null }) =>
+    updateSale: (id: string, s: { date: string; customerId?: string | null; items: SaleItemInput[]; discountCents?: number; paymentMethod: PaymentMethod; dueDate?: string | null; installments?: { dueDate: string; amountCents: number }[] | null; notes?: string | null }) =>
       apiFetch<{ id: string; totalCents: number; balanceCents: number }>(`${b}/sales/${enc(id)}`, { method: 'PUT', body: s }),
     addPayment: (id: string, p: { amountCents: number; method: Exclude<PaymentMethod, 'fiado'>; date?: string }) => apiFetch<{ balanceCents: number }>(`${b}/sales/${enc(id)}/payments`, { method: 'POST', body: p }),
     cancelSale: (id: string) => apiFetch(`${b}/sales/${enc(id)}/cancel`, { method: 'POST' }),
@@ -163,6 +165,10 @@ export function storeApi(bid: string) {
     deleteCatalog: (id: string) => apiFetch(`${b}/catalogs/${enc(id)}`, { method: 'DELETE' }),
     uploadCatalogPart: (id: string, part: number, pdf: Blob) => apiFetch<PartResult>(`${b}/catalogs/${enc(id)}/parts/${part}`, { method: 'PUT', file: pdf }),
     rereadCatalogPart: (id: string, part: number) => apiFetch<PartResult>(`${b}/catalogs/${enc(id)}/parts/${part}/read`, { method: 'POST' }),
+    /** Põe na fila as partes guardadas que não foram lidas (ou todas, com `all`). */
+    rereadCatalog: (id: string, all = false) => apiFetch<{ queued: number }>(`${b}/catalogs/${enc(id)}/reread`, { method: 'POST', body: { all } }),
+    catalogNews: () => apiFetch<CatalogNews>(`${b}/catalog-news`),
+    markCatalogSeen: (id: string) => apiFetch(`${b}/catalogs/${enc(id)}/seen`, { method: 'POST', body: {} }),
     catalogPartFile: (id: string, part: number) => apiFetch<Blob>(`${b}/catalogs/${enc(id)}/parts/${part}/file`, { blob: true }),
     catalogItems: (id: string) => apiFetch<CatalogItem[]>(`${b}/catalogs/${enc(id)}/items`),
     setCatalogCycle: (id: string, x: { cycleId?: string | null; name?: string | null; startDate?: string | null; endDate?: string | null }) =>

@@ -12,9 +12,12 @@ import {
   type Sale,
   type SaleItemInput,
   type StoreDashboard,
+  MAX_INSTALLMENTS,
+  allocateInstallments,
   buildableKits,
   kitCost,
   learnedDuration,
+  nextInstallmentDue,
   purchaseIntervals,
 } from '../shared';
 import { type BizCtx, canWrite, isBizOwner, todayBR } from './access';
@@ -476,11 +479,35 @@ export interface SaleInput {
   items: SaleItemInput[];
   discountCents?: number;
   paymentMethod: PaymentMethod;
+  /** Fiado de uma data só (vendas antigas e quem não manda parcelas). */
   dueDate?: string | null;
+  /** Fiado parcelado: data e valor de cada parcela, em ordem; a soma é o total da venda. */
+  installments?: { dueDate: string; amountCents: number }[] | null;
   notes?: string | null;
 }
 
 const brl = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
+
+type InstallmentRow = { number: number; dueDate: string; amountCents: number };
+
+/** Parcelas do fiado conferidas (soma = total, datas em ordem), ou null quando a venda não é parcelada. */
+function planInstallments(input: SaleInput, total: number): InstallmentRow[] | null {
+  const list = input.installments;
+  if (input.paymentMethod !== 'fiado' || !list?.length || total <= 0) return null;
+  if (list.length > MAX_INSTALLMENTS) fail(400, 'VALIDATION', `O fiado pode ser dividido em até ${MAX_INSTALLMENTS} vezes.`);
+  const sum = list.reduce((a, i) => a + i.amountCents, 0);
+  if (sum !== total) fail(400, 'VALIDATION', `As parcelas somam R$ ${brl(sum)}, mas a venda é de R$ ${brl(total)}.`);
+  for (let k = 1; k < list.length; k++) {
+    if (list[k]!.dueDate < list[k - 1]!.dueDate) fail(400, 'VALIDATION', `A ${k + 1}ª parcela está antes da ${k}ª. Coloque as datas em ordem.`);
+  }
+  return list.map((i, k) => ({ number: k + 1, dueDate: i.dueDate, amountCents: i.amountCents }));
+}
+
+const insertInstallments = (db: D1Database, saleId: string, rows: InstallmentRow[]) =>
+  rows.map((r) => db.prepare(`INSERT INTO biz_sale_installments (sale_id, number, due_date, amount_cents) VALUES (?, ?, ?, ?)`).bind(saleId, r.number, r.dueDate, r.amountCents));
+
+/** A data que vale para cobrança: a da próxima parcela em aberto (ou a última, se tudo foi pago). */
+const dueOf = (rows: InstallmentRow[], paidCents: number) => nextInstallmentDue(allocateInstallments(rows, paidCents)) ?? rows[rows.length - 1]!.dueDate;
 
 async function checkSaleInput(db: D1Database, biz: BizCtx, input: SaleInput) {
   if (!input.items.length) fail(400, 'VALIDATION', 'Adicione pelo menos um item.');
@@ -556,6 +583,8 @@ export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) 
   if (discount > subtotal) fail(400, 'VALIDATION', 'Desconto maior que o total.');
   const total = subtotal - discount;
   const isFiado = input.paymentMethod === 'fiado';
+  const plan = planInstallments(input, total);
+  const due = plan ? plan[0]!.dueDate : isFiado ? (input.dueDate ?? null) : null;
 
   stmts.push(
     db
@@ -563,8 +592,9 @@ export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) 
         `INSERT INTO biz_sales (id, business_id, customer_id, date, subtotal_cents, discount_cents, total_cents, payment_method, status, due_date, notes, created_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(saleId, biz.businessId, input.customerId ?? null, input.date, subtotal, discount, total, input.paymentMethod, isFiado && total > 0 ? 'open' : 'paid', isFiado ? (input.dueDate ?? null) : null, input.notes ?? null, biz.userId, now, now),
+      .bind(saleId, biz.businessId, input.customerId ?? null, input.date, subtotal, discount, total, input.paymentMethod, isFiado && total > 0 ? 'open' : 'paid', due, input.notes ?? null, biz.userId, now, now),
   );
+  if (plan) stmts.push(...insertInstallments(db, saleId, plan));
   for (const it of items) stmts.push(insertItem(db, saleId, it));
   for (const [pid, delta] of stockDelta) {
     stmts.push(db.prepare(`UPDATE biz_products SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ? AND stock_qty IS NOT NULL`).bind(delta, now, pid));
@@ -606,6 +636,9 @@ export async function updateSale(db: D1Database, biz: BizCtx, saleId: string, in
   if (kept > total) fail(400, 'VALIDATION', `Essa venda já recebeu R$ ${brl(kept)}; o total não pode ficar menor que isso.`);
   const missing = total - kept;
   const now = nowIso();
+  // Parcelas: as que já foram pagas continuam pagas (os recebimentos quitam em ordem).
+  const plan = planInstallments(input, total);
+  const due = plan ? dueOf(plan, kept) : isFiado ? (input.dueDate ?? null) : null;
 
   const stmts: D1PreparedStatement[] = [
     db
@@ -613,7 +646,9 @@ export async function updateSale(db: D1Database, biz: BizCtx, saleId: string, in
         `UPDATE biz_sales SET customer_id = ?, date = ?, subtotal_cents = ?, discount_cents = ?, total_cents = ?, payment_method = ?, status = ?, due_date = ?, notes = ?, edited_at = ?, updated_at = ?
           WHERE id = ? AND business_id = ?`,
       )
-      .bind(input.customerId ?? null, input.date, subtotal, discount, total, input.paymentMethod, isFiado && missing > 0 ? 'open' : 'paid', isFiado ? (input.dueDate ?? null) : null, input.notes ?? null, now, now, saleId, biz.businessId),
+      .bind(input.customerId ?? null, input.date, subtotal, discount, total, input.paymentMethod, isFiado && missing > 0 ? 'open' : 'paid', due, input.notes ?? null, now, now, saleId, biz.businessId),
+    db.prepare(`DELETE FROM biz_sale_installments WHERE sale_id = ?`).bind(saleId),
+    ...(plan ? insertInstallments(db, saleId, plan) : []),
     db.prepare(`DELETE FROM biz_sale_items WHERE sale_id = ?`).bind(saleId),
     ...items.map((it) => insertItem(db, saleId, it)),
   ];
@@ -684,7 +719,7 @@ export async function listSales(
     params.push(f.customerId);
   }
   const order = f.status === 'open' ? 'COALESCE(s.due_date, s.date) ASC' : 's.date DESC, s.created_at DESC';
-  const [sales, items, payments] = await db.batch([
+  const [sales, items, payments, installments] = await db.batch([
     db.prepare(`${SALE_SELECT} WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ?`).bind(...params, f.limit ?? 500),
     db
       .prepare(`SELECT i.* FROM biz_sale_items i JOIN biz_sales s ON s.id = i.sale_id WHERE ${where.join(' AND ')}`)
@@ -692,7 +727,14 @@ export async function listSales(
     db
       .prepare(`SELECT p.* FROM biz_payments p JOIN biz_sales s ON s.id = p.sale_id WHERE ${where.join(' AND ')} ORDER BY p.date`)
       .bind(...params),
+    db
+      .prepare(`SELECT n.* FROM biz_sale_installments n JOIN biz_sales s ON s.id = n.sale_id WHERE ${where.join(' AND ')} ORDER BY n.number`)
+      .bind(...params),
   ]);
+  const instBy = new Map<string, InstallmentRow[]>();
+  for (const n of installments!.results as { sale_id: string; number: number; due_date: string; amount_cents: number }[]) {
+    instBy.set(n.sale_id, [...(instBy.get(n.sale_id) ?? []), { number: n.number, dueDate: n.due_date, amountCents: n.amount_cents }]);
+  }
   type ItemRow = { id: string; sale_id: string; product_id: string | null; description: string; qty: number; unit_price_cents: number; unit_cost_cents: number | null; total_cents: number };
   type PayRow = { id: string; sale_id: string; date: string; amount_cents: number; method: string };
   const itemsBy = new Map<string, ItemRow[]>();
@@ -717,6 +759,7 @@ export async function listSales(
     editedAt: s.edited_at ?? null,
     items: (itemsBy.get(s.id) ?? []).map((i) => ({ id: i.id, productId: i.product_id, description: i.description, qty: i.qty, unitPriceCents: i.unit_price_cents, unitCostCents: i.unit_cost_cents, totalCents: i.total_cents })),
     payments: (paysBy.get(s.id) ?? []).map((p) => ({ id: p.id, date: p.date, amountCents: p.amount_cents, method: p.method })),
+    installments: allocateInstallments(instBy.get(s.id) ?? [], s.paid_cents),
   }));
 }
 
@@ -735,9 +778,15 @@ export async function addPayment(db: D1Database, biz: BizCtx, saleId: string, p:
   if (balance <= 0) fail(409, 'CONFLICT', 'Essa venda já está quitada.');
   if (p.amountCents > balance) fail(400, 'VALIDATION', `O valor é maior que o saldo devedor (${brl(balance)}).`);
   const now = nowIso();
+  // Parcelado: a data de cobrança anda para a próxima parcela que ainda falta.
+  const { results: rows } = await db
+    .prepare(`SELECT number, due_date AS dueDate, amount_cents AS amountCents FROM biz_sale_installments WHERE sale_id = ? ORDER BY number`)
+    .bind(saleId)
+    .all<InstallmentRow>();
+  const due = rows.length ? dueOf(rows, s.paid_cents + p.amountCents) : s.due_date;
   await db.batch([
     db.prepare(`INSERT INTO biz_payments (id, sale_id, date, amount_cents, method, created_at) VALUES (?, ?, ?, ?, ?, ?)`).bind(newId(), saleId, p.date, p.amountCents, p.method, now),
-    db.prepare(`UPDATE biz_sales SET status = ?, updated_at = ? WHERE id = ?`).bind(p.amountCents >= balance ? 'paid' : 'open', now, saleId),
+    db.prepare(`UPDATE biz_sales SET status = ?, due_date = ?, updated_at = ? WHERE id = ?`).bind(p.amountCents >= balance ? 'paid' : 'open', due, now, saleId),
   ]);
   return { balanceCents: balance - p.amountCents };
 }
@@ -865,7 +914,10 @@ export async function dashboard(db: D1Database, biz: BizCtx, month: string): Pro
     db.prepare(`SELECT payment_method AS method, SUM(total_cents) AS totalCents FROM biz_sales WHERE business_id = ? AND status <> 'canceled' AND substr(date, 1, 7) = ? GROUP BY payment_method ORDER BY totalCents DESC`).bind(b, month),
     db
       .prepare(
-        `SELECT s.customer_id, COALESCE(s.due_date, ?) AS due, s.total_cents - COALESCE((SELECT SUM(amount_cents) FROM biz_payments p WHERE p.sale_id = s.id), 0) AS balance
+        `SELECT s.id, s.customer_id, COALESCE(s.due_date, ?) AS due, COALESCE((SELECT SUM(amount_cents) FROM biz_payments p WHERE p.sale_id = s.id), 0) AS paid,
+                s.total_cents - COALESCE((SELECT SUM(amount_cents) FROM biz_payments p WHERE p.sale_id = s.id), 0) AS balance,
+                (SELECT json_group_array(json_object('number', n.number, 'dueDate', n.due_date, 'amountCents', n.amount_cents))
+                   FROM (SELECT * FROM biz_sale_installments WHERE sale_id = s.id ORDER BY number) n) AS plan
            FROM biz_sales s WHERE s.business_id = ? AND s.status = 'open'`,
       )
       .bind(today, b),
@@ -884,7 +936,14 @@ export async function dashboard(db: D1Database, biz: BizCtx, month: string): Pro
   ]);
   const s = sales!.results[0] as { n: number; revenue: number; discount: number };
   const it = items!.results[0] as { gross: number; gross_with_cost: number; margin: number };
-  const receivables = recv!.results as { customer_id: string | null; due: string; balance: number }[];
+  // Fiado parcelado entra no mês de cada parcela que ainda falta; o resto, na data combinada.
+  const receivables = (recv!.results as { customer_id: string | null; due: string; paid: number; balance: number; plan: string | null }[]).flatMap((r) => {
+    const plan = r.plan ? (JSON.parse(r.plan) as InstallmentRow[]) : [];
+    if (!plan.length) return [{ customer_id: r.customer_id, due: r.due, balance: r.balance }];
+    return allocateInstallments(plan, r.paid)
+      .filter((i) => i.status !== 'paid')
+      .map((i) => ({ customer_id: r.customer_id, due: i.dueDate, balance: i.amountCents - i.paidCents }));
+  });
   const payables = pay!.results as { due: string; amount: number; shared: number }[];
 
   const current = today.slice(0, 7);

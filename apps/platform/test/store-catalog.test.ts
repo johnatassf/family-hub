@@ -1,7 +1,7 @@
 // Fase 3: marcas e ciclos, catálogo (apelidos, juntar, foto), revista lida pela IA (simulada), painel, relatórios e reposição.
 import { SELF, env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { type Session, ORIGIN, api, invite, json, ownerWith2fa, signUp } from './helpers';
+import { type Session, ORIGIN, api, invite, json, ownerWith2fa, runMinuteCron, signUp } from './helpers';
 
 let lari: Session;
 let bid: string;
@@ -28,6 +28,13 @@ async function sendFile(method: string, path: string, body: string | Uint8Array,
 
 /** PDF "falso": no modo de teste a IA lê os itens escritos em JSON dentro do arquivo. */
 const fakePdf = (items: object[]) => `%PDF-1.4 teste\n${JSON.stringify({ items })}`;
+/** Roda a rotina a cada minuto, que lê as partes na fila (#29). */
+const runQueue = runMinuteCron;
+/** Faz a próxima tentativa valer agora (em vez de esperar 1, 3 ou 10 minutos). */
+const skipWait = () => env.DB.prepare(`UPDATE biz_catalog_parts SET next_try_at = '2000-01-01T00:00:00.000Z' WHERE next_try_at IS NOT NULL`).run();
+type Part = { status: string; error: string | null; attempts: number; nextTryAt: string | null; reading: boolean };
+const partsOf = async () => ((await get(`${base()}/catalogs`)) as { parts: Part[] }[])[0]!.parts;
+
 const item = (o: Partial<Record<string, unknown>>) => ({ page: 1, code: null, name: 'X', size: null, price: null, regular_price: null, discount_pct: null, promo: null, is_promo: false, ...o });
 
 beforeEach(async () => {
@@ -157,7 +164,10 @@ describe('revista do ciclo', () => {
       items: [item({ page: 2, code: '171117', name: 'Kaiak Colônia', price: 99.9, regular_price: 129.9, is_promo: true }), item({ page: 3, name: 'Ekos Castanha', price: 39.9 })],
       cycle: { name: 'Ciclo 18/2026', start: daysAgo(2), end: daysAgo(-18) },
     })}`;
-    expect(await json(await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, cover, 'application/pdf'))).toMatchObject({ status: 'done', items: 2 });
+    // O envio volta na hora: a leitura fica na fila do servidor.
+    expect(await json(await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, cover, 'application/pdf'))).toMatchObject({ status: 'pending', items: 0 });
+    expect((await partsOf())[0]).toMatchObject({ status: 'pending', attempts: 0 });
+    await runQueue();
     const [c] = (await get(`${base()}/catalogs`)) as { cycleName: string; cycleStart: string; cycleEnd: string; cycleSuggestion: unknown }[];
     expect(c).toMatchObject({ cycleName: 'Ciclo 18/2026', cycleStart: daysAgo(2), cycleEnd: daysAgo(-18), cycleSuggestion: null });
     expect(((await get(`${base()}/cycles`)) as { name: string }[]).map((y) => y.name)).toEqual(['Ciclo 18/2026']);
@@ -169,6 +179,7 @@ describe('revista do ciclo', () => {
 
     // A mesma capa lida de novo não cria outro ciclo.
     await post(`${base()}/catalogs/${cat.id}/parts/1/read`);
+    await runQueue();
     expect((await get(`${base()}/cycles`)) as unknown[]).toHaveLength(1);
   });
 
@@ -181,6 +192,7 @@ describe('revista do ciclo', () => {
 
     const cat = await post(`${base()}/catalogs`, { brand: 'Natura', title: 'Natura sem data', fileName: 'r.pdf', pages: 2 });
     await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, fakePdf([item({ name: 'Luna Radiante', price: 150 })]), 'application/pdf');
+    await runQueue();
     const [c] = (await get(`${base()}/catalogs`)) as { cycleEnd: string | null; cycleSuggestion: { name: string; startDate: string; endDate: string; days: number } }[];
     expect(c!.cycleEnd).toBeNull();
     expect(c!.cycleSuggestion).toMatchObject({ name: 'Ciclo 17', startDate: today, endDate: daysAgo(-19), days: 20 });
@@ -213,9 +225,10 @@ describe('revista do ciclo', () => {
       ]),
       'application/pdf',
     );
-    expect(await json(p1)).toMatchObject({ status: 'done', items: 2 });
+    expect(await json(p1)).toMatchObject({ status: 'pending' });
     // Parte 2: página relativa 2 → página 14 da revista; o nome do Essencial com outra grafia.
     await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/2`, fakePdf([item({ page: 2, name: 'Essencial Exclusivo Feminino', promo: 'leve 2 pague 1', price: 150 })]), 'application/pdf');
+    await runQueue();
 
     const [c] = (await get(`${base()}/catalogs`)) as { items: number; promos: number; linked: number; parts: { status: string; hasFile: boolean }[] }[];
     // Kaiak pelo código; Essencial pelo nome bem parecido.
@@ -242,7 +255,8 @@ describe('revista do ciclo', () => {
     expect(prods.find((p) => p.id === kaiak)).toMatchObject({ priceCents: 12990, promo: { discountPct: 23 } });
 
     // Reler uma parte usa o arquivo guardado e troca os itens dela.
-    expect(await post(`${base()}/catalogs/${cat.id}/parts/2/read`)).toMatchObject({ status: 'done', items: 1 });
+    expect(await post(`${base()}/catalogs/${cat.id}/parts/2/read`)).toMatchObject({ status: 'pending' });
+    await runQueue();
     items = (await get(`${base()}/catalogs/${cat.id}/items`)) as typeof items;
     expect(items).toHaveLength(3);
     // O PDF da parte pode ser aberto.
@@ -258,10 +272,103 @@ describe('revista do ciclo', () => {
   it('parte com erro de leitura fica marcada e não derruba as outras', async () => {
     const cat = await post(`${base()}/catalogs`, { brand: 'Natura', title: 'Revista', pages: 3 });
     const r = await json(await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, '%PDF sem json', 'application/pdf'));
-    expect(r).toMatchObject({ status: 'error', items: 0 });
+    expect(r).toMatchObject({ status: 'pending', items: 0 });
+    // Erro que não passa sozinho: não tenta de novo.
+    await runQueue();
     const [c] = (await get(`${base()}/catalogs`)) as { parts: { status: string; error: string }[] }[];
     expect(c!.parts[0]!.status).toBe('error');
     expect((await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, '{}', 'application/json')).status).toBe(415);
+  });
+
+  it('em segundo plano: a IA sobrecarregada é tentada de novo sozinha (mais 3 vezes) e a revista avisa quando termina', async () => {
+    const cat = await post(`${base()}/catalogs`, { brand: 'Natura', title: 'Natura 19', fileName: 'r.pdf', pages: 24 });
+    await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, fakePdf([item({ name: 'Kaiak Colônia', price: 99.9 })]), 'application/pdf');
+    await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/2`, '%PDF-1.4 teste\n{"fail":"retry"}', 'application/pdf');
+    expect(await get(`${base()}/catalog-news`)).toEqual({ reading: 2, finished: [] });
+
+    await runQueue();
+    let [p1, p2] = await partsOf();
+    expect(p1).toMatchObject({ status: 'done', attempts: 1 });
+    // Falhou por um motivo passageiro: volta para a fila, com a hora da próxima tentativa e o motivo.
+    expect(p2).toMatchObject({ status: 'pending', attempts: 1, error: 'A IA está sobrecarregada ou fora do ar agora.', reading: false });
+    expect(Date.parse(p2!.nextTryAt!) - Date.now()).toBeGreaterThan(30_000);
+    // Antes da hora, a rotina não pega a parte de novo.
+    await runQueue();
+    expect((await partsOf())[1]).toMatchObject({ attempts: 1 });
+    expect(await get(`${base()}/catalog-news`)).toEqual({ reading: 1, finished: [] });
+
+    for (const n of [2, 3]) {
+      await skipWait();
+      await runQueue();
+      expect((await partsOf())[1]).toMatchObject({ status: 'pending', attempts: n });
+    }
+    // 4ª leitura (a 1ª e mais 3): desiste, com o motivo, e a revista termina.
+    await skipWait();
+    await runQueue();
+    [p1, p2] = await partsOf();
+    expect(p2).toMatchObject({ status: 'error', attempts: 4, nextTryAt: null, error: 'A IA está sobrecarregada ou fora do ar agora.' });
+    const news = await get(`${base()}/catalog-news`);
+    expect(news).toEqual({ reading: 0, finished: [{ id: cat.id, title: 'Natura 19', items: 1, promos: 0, errors: 1 }] });
+    expect(((await get(`${base()}/catalogs`)) as { finishedAt: string | null }[])[0]!.finishedAt).not.toBeNull();
+
+    // "Ler de novo" põe de volta na fila (do zero) e o aviso só volta quando terminar de novo.
+    expect(await post(`${base()}/catalogs/${cat.id}/reread`)).toEqual({ queued: 1 });
+    expect((await partsOf())[1]).toMatchObject({ status: 'pending', attempts: 0, error: null });
+    expect(await get(`${base()}/catalog-news`)).toEqual({ reading: 1, finished: [] });
+    await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/2`, fakePdf([item({ page: 1, name: 'Ekos Castanha Polpa', price: 59.9 })]), 'application/pdf');
+    await runQueue();
+    expect((await get(`${base()}/catalog-news`)) as { finished: { errors: number; items: number }[] }).toMatchObject({ reading: 0, finished: [{ errors: 0, items: 2 }] });
+    // Visto: some para todos.
+    await post(`${base()}/catalogs/${cat.id}/seen`);
+    expect(await get(`${base()}/catalog-news`)).toEqual({ reading: 0, finished: [] });
+    // Ler a revista inteira de novo: as duas partes voltam para a fila.
+    expect(await post(`${base()}/catalogs/${cat.id}/reread`, { all: true })).toEqual({ queued: 2 });
+    await runQueue();
+    expect((await partsOf()).every((p) => p.status === 'done')).toBe(true);
+  });
+
+  it('em segundo plano: erro que não passa sozinho não repete; leitura que travou no meio é retomada e, depois de 4 vezes, desiste', async () => {
+    const cat = await post(`${base()}/catalogs`, { brand: 'Natura', title: 'Natura 20', fileName: 'r.pdf', pages: 24 });
+    await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/1`, '%PDF-1.4 teste\n{"fail":"stop"}', 'application/pdf');
+    await sendFile('PUT', `${base()}/catalogs/${cat.id}/parts/2`, fakePdf([item({ name: 'Luna Radiante', price: 150 })]), 'application/pdf');
+    // A parte 2 "travou": a rotina pegou e o servidor caiu no meio (a trava já venceu).
+    await env.DB.prepare(`UPDATE biz_catalog_parts SET attempts = 1, locked_until = '2000-01-01T00:00:00.000Z' WHERE part = 2`).run();
+    await runQueue();
+    const [p1, p2] = await partsOf();
+    expect(p1).toMatchObject({ status: 'error', attempts: 1, error: 'A conta da IA está sem crédito.' });
+    expect(p2).toMatchObject({ status: 'done', attempts: 2, error: null });
+
+    // Travou na 4ª tentativa: desiste com o motivo, sem ler de novo.
+    await post(`${base()}/catalogs/${cat.id}/parts/2/read`);
+    await env.DB.prepare(`UPDATE biz_catalog_parts SET attempts = 4, locked_until = '2000-01-01T00:00:00.000Z' WHERE part = 2`).run();
+    await runQueue();
+    expect((await partsOf())[1]).toMatchObject({ status: 'error', attempts: 4 });
+    expect((await partsOf())[1]!.error).toContain('interrompida várias vezes');
+  });
+
+  it('nome genérico ("Refil") ganha o título do bloco ou o nome que o código já tem na loja', async () => {
+    await post(`${base()}/products`, { kind: 'product', name: 'Ekos Castanha Óleo Trifásico Refil', brand: 'Natura', sku: '555', priceCents: 5000 });
+    const cat = await post(`${base()}/catalogs`, { brand: 'Natura', title: 'Natura 21', fileName: 'r.pdf', pages: 4 });
+    await sendFile(
+      'PUT',
+      `${base()}/catalogs/${cat.id}/parts/1`,
+      fakePdf([
+        item({ code: '111', line: 'Tododia Algodão Hidratante Corporal', name: 'Regular', size: '400 ml', price: 69.9 }),
+        item({ code: '112', line: 'Tododia Algodão Hidratante Corporal', name: 'Refil', size: '400 ml', price: 54.9 }),
+        item({ code: '555', name: 'Refil 200 ml', price: 39.9 }),
+        item({ code: '777', line: 'Kaiak', name: 'Kaiak Desodorante Colônia Masculino', price: 129.9 }),
+      ]),
+      'application/pdf',
+    );
+    await runQueue();
+    const items = (await get(`${base()}/catalogs/${cat.id}/items`)) as { code: string; name: string; productId: string | null }[];
+    expect(items.map((i) => i.name)).toEqual([
+      'Tododia Algodão Hidratante Corporal Regular',
+      'Tododia Algodão Hidratante Corporal Refil',
+      'Ekos Castanha Óleo Trifásico Refil',
+      'Kaiak Desodorante Colônia Masculino',
+    ]);
+    expect(items[2]!.productId).not.toBeNull();
   });
 });
 

@@ -4,7 +4,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { fail, isLocalUrl, newId, nowIso } from '@familia/core';
-import { type CatalogReadingItem, type CycleHint, type ReceiptReading, normalizeCatalogItem } from '../shared';
+import { type CatalogReadingItem, type CycleHint, type ReceiptReading, fullCatalogName, normalizeCatalogItem } from '../shared';
 import { type BizCtx, canWrite } from './access';
 import { toBase64 } from './files';
 
@@ -31,6 +31,19 @@ export function aiFailureReason(e: unknown): string | null {
   if (e.status === 429) return 'A IA recebeu pedidos demais em pouco tempo (limite da conta). Espere um minuto e tente de novo.';
   if (e.status >= 500) return 'A IA está sobrecarregada ou fora do ar agora. Tente de novo em alguns minutos.';
   return `A IA recusou o pedido (${e.status}${detail ? `: ${detail.slice(0, 160)}` : ''}).`;
+}
+
+/** Falha que passa sozinha (conexão, limite por minuto, IA sobrecarregada): vale tentar de novo daqui a pouco. */
+export const aiRetryable = (e: unknown) => e instanceof Anthropic.APIError && (e.status === undefined || e.status === 408 || e.status === 429 || e.status >= 500);
+
+/** Falha na leitura de uma parte da revista; `retry` diz se o servidor deve tentar de novo sozinho. */
+export class CatalogReadError extends Error {
+  constructor(
+    message: string,
+    readonly retry: boolean,
+  ) {
+    super(message);
+  }
 }
 
 export const AI_MODEL = 'claude-haiku-5-5';
@@ -117,6 +130,8 @@ const CatalogSchema = z.object({
     z.object({
       page: z.number().int().nullable(),
       code: z.string().nullable(),
+      /** Título do bloco a que o código pertence (o nome costuma estar só nele). */
+      line: z.string().nullable(),
       name: z.string(),
       size: z.string().nullable(),
       price: z.number().nullable(),
@@ -140,7 +155,10 @@ const catalogPrompt = (brand: string, pages: number, cover: boolean, year: strin
 Liste TODOS os produtos à venda nessas páginas, na ordem em que aparecem. Para cada um:
 - page: o número da página DENTRO deste arquivo (1 a ${pages});
 - code: o código do produto (só os dígitos), ou null;
-- name: o nome do produto como impresso (linha + produto, ex.: "Kaiak Desodorante Colônia Masculino");
+- line: o título do bloco a que esse código pertence, como impresso (o texto maior, acima ou ao lado, ex.: "Tododia Algodão Hidratante Corporal"), ou null se o código não estiver num bloco com título;
+- name: o nome COMPLETO do produto, que permita achá-lo numa busca sem olhar a revista: linha + tipo de produto + fragrância, cor ou variação + "Refil" quando for refil (ex.: "Kaiak Desodorante Colônia Masculino", "Tododia Algodão Hidratante Corporal Refil", "Una Batom Matte Nude 30").
+  Na revista o nome muitas vezes fica só no título do bloco e, junto do código e do preço, aparece só a variação ("Refil", "Regular", "Kit", uma cor, um tamanho). Nesse caso junte o título com a variação. Nunca use como nome só "Refil", "Regular", "Kit", "Embalagem", uma cor ou um tamanho.
+  Quando um título tem vários códigos (regular e refil, várias cores ou tamanhos), cada código é um item, cada um com o nome completo;
 - size: volume ou tamanho (ex.: "100 ml", "75 g"), ou null;
 - price: o preço que a cliente paga AGORA (o "por"), em reais (número com ponto decimal), ou null;
 - regular_price: o preço antigo/riscado (o "de"), ou null se não houver;
@@ -162,7 +180,7 @@ export type CatalogAiEnv = AiEnv & { STORE_AI_FAKE?: string; APP_URL?: string };
 
 /**
  * Lê uma parte da revista (PDF de até ~12 páginas). As páginas voltam já na numeração da revista inteira.
- * Usa streaming: a resposta pode ter muitos itens.
+ * Usa streaming: a resposta pode ter muitos itens. Falha com CatalogReadError (dizendo se vale tentar de novo).
  */
 export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: BizCtx, part: { pdf: ArrayBuffer; brand: string; firstPage: number; lastPage: number }): Promise<{ items: CatalogReadingItem[]; cycle: CycleHint | null }> {
   const pages = part.lastPage - part.firstPage + 1;
@@ -171,7 +189,10 @@ export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: Bi
   const cover = part.firstPage === 1;
   if (fakeAi(env)) {
     const text = new TextDecoder().decode(part.pdf);
-    const out = CatalogSchema.partial({ cycle: true }).parse(JSON.parse(text.slice(text.indexOf('{'))));
+    const raw = JSON.parse(text.slice(text.indexOf('{'))) as { fail?: string; items?: object[] };
+    // Para testar as novas tentativas: {"fail":"retry"} falha como a IA sobrecarregada; {"fail":"stop"}, como sem crédito.
+    if (raw.fail) throw new CatalogReadError(raw.fail === 'retry' ? 'A IA está sobrecarregada ou fora do ar agora.' : 'A conta da IA está sem crédito.', raw.fail === 'retry');
+    const out = CatalogSchema.partial({ cycle: true }).parse({ ...raw, items: raw.items?.map((i) => ({ line: null, ...i })) });
     items = out.items;
     cycle = out.cycle ?? null;
   } else {
@@ -197,11 +218,12 @@ export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: Bi
         .finalMessage();
     } catch (e) {
       console.error('[ia] revista falhou', e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
-      return fail(502, 'UPSTREAM', aiFailureReason(e) ?? 'A IA não conseguiu ler essa parte agora. Tente de novo.');
+      throw new CatalogReadError(aiFailureReason(e) ?? 'A IA não conseguiu ler essa parte agora.', aiRetryable(e));
     }
     await recordUsage(db, biz, 'catalog', res.usage);
-    if (res.stop_reason === 'max_tokens') fail(422, 'VALIDATION', 'Essa parte tem produtos demais para uma leitura. Tente de novo; se repetir, avise.');
-    if (res.stop_reason === 'refusal' || !res.parsed_output) fail(422, 'VALIDATION', 'Não consegui ler essa parte da revista.');
+    if (res.stop_reason === 'max_tokens') throw new CatalogReadError('Essa parte tem produtos demais para uma leitura. Avise para ajustar o tamanho das partes.', false);
+    if (res.stop_reason === 'refusal') throw new CatalogReadError('A IA se recusou a ler essa parte da revista.', false);
+    if (!res.parsed_output) throw new CatalogReadError('A resposta da IA veio incompleta.', true);
     items = res.parsed_output!.items;
     cycle = res.parsed_output!.cycle;
   }
@@ -215,7 +237,7 @@ export async function readCatalogPart(env: CatalogAiEnv, db: D1Database, biz: Bi
       normalizeCatalogItem({
         page: i.page !== null && i.page >= 1 && i.page <= pages ? part.firstPage + i.page - 1 : null,
         code: i.code?.replace(/\D/g, '') || null,
-        name: i.name.trim().slice(0, 200),
+        name: fullCatalogName(i.name.trim(), i.line).slice(0, 200),
         size: i.size?.trim().slice(0, 40) || null,
         priceCents: cents(i.price),
         regularPriceCents: cents(i.regular_price),

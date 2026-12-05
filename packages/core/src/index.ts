@@ -19,6 +19,6 @@ export {
   requireUser,
   withAuth,
 } from './middleware';
-export { type ModuleHooks, registerModuleHooks } from './modules';
+export { CRON, type ModuleHooks, registerModuleHooks } from './modules';
 export { coreRoutes } from './routes';
 export { AppError, errorJson, fail, newId, nowIso } from './util';

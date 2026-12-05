@@ -24,6 +24,19 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Toque na notificação de revista pronta (#29): abre (ou traz para a frente) o app na página da revista.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      const open = list[0];
+      if (!open) return self.clients.openWindow(url);
+      return open.focus().then((c) => (c && 'navigate' in c ? c.navigate(url) : c));
+    }),
+  );
+});
+
 self.addEventListener('fetch', (event) => {
   // Só a abertura de páginas; API, scripts e estilos vão direto para a rede.
   if (event.request.mode !== 'navigate') return;

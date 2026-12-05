@@ -1,4 +1,6 @@
-import type { CoreEnv, ModuleHooks } from '@familia/core';
+import { CRON, type CoreEnv, type ModuleHooks } from '@familia/core';
+import type { StoreBindings } from './access';
+import { processCatalogQueue } from './catalogs';
 import { storeConnectRoutes, storeRoutes } from './routes';
 
 export * as storeService from './service';
@@ -24,5 +26,8 @@ export const storeModule = {
   /** Rotas sem login (chave própria), montadas em /api/connect/store: o conector do WhatsApp. */
   connectRoutes: storeConnectRoutes,
   hooks,
-  scheduled: undefined as ((env: CoreEnv) => Promise<void>) | undefined,
+  /** A cada minuto: lê as partes de revista que estão na fila (#29). */
+  async scheduled(env: StoreBindings, cron: string) {
+    if (cron === CRON.everyMinute) await processCatalogQueue(env);
+  },
 };

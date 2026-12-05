@@ -5,6 +5,7 @@ import { Button, Card, Field, Input, Loading, Notice, PageHeader, errorMessage, 
 import type { Business } from '../shared';
 import { businessesQuery, pickBusiness, setActiveBusinessId, useActiveBusinessId } from './active';
 import { type StoreApi, createBusiness, storeApi } from './api';
+import { CatalogNewsBanner } from './catalogNews';
 import { BottomNav } from './frame';
 
 interface BizValue {
@@ -95,6 +96,7 @@ export function StoreGate() {
         <Outlet />
       </div>
       <BottomNav canWrite={value.canWrite} />
+      <CatalogNewsBanner />
     </BizContext.Provider>
   );
 }

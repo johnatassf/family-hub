@@ -105,6 +105,62 @@ export interface Sale {
   editedAt: string | null;
   items: { id: string; productId: string | null; description: string; qty: number; unitPriceCents: number; unitCostCents: number | null; totalCents: number }[];
   payments: { id: string; date: string; amountCents: number; method: string }[];
+  /** Fiado parcelado: as parcelas combinadas, em ordem (vazio nas vendas antigas, de uma data só). */
+  installments: SaleInstallment[];
+}
+
+// ---------- Fiado parcelado ----------
+
+/** Até quantas vezes o fiado pode ser dividido. */
+export const MAX_INSTALLMENTS = 12;
+
+/** Parcela combinada. Os recebimentos quitam as parcelas em ordem: a 1ª primeiro. */
+export interface SaleInstallment {
+  number: number;
+  dueDate: string;
+  amountCents: number;
+  paidCents: number;
+  status: 'paid' | 'partial' | 'open';
+}
+
+/** O mesmo dia, `k` meses depois (dia 31 num mês de 30 dias cai no último dia). */
+export function sameDayMonthsLater(isoDay: string, k: number) {
+  const [y, m, d] = isoDay.split('-').map(Number) as [number, number, number];
+  const t = y * 12 + (m - 1) + k;
+  const year = Math.floor(t / 12);
+  const month = t % 12;
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
+}
+
+/** Uma data por mês, sempre no dia da primeira. */
+export const monthlyDates = (first: string, count: number) => Array.from({ length: count }, (_, k) => sameDayMonthsLater(first, k));
+
+/** Divide o total em parcelas iguais; os centavos que sobram vão na 1ª. */
+export function splitInstallments(totalCents: number, count: number) {
+  const n = Math.max(1, Math.floor(count));
+  const base = Math.floor(totalCents / n);
+  return Array.from({ length: n }, (_, k) => base + (k === 0 ? totalCents - base * n : 0));
+}
+
+/** Quanto de cada parcela já foi pago, quitando em ordem com o total recebido. */
+export function allocateInstallments(rows: { number: number; dueDate: string; amountCents: number }[], paidCents: number): SaleInstallment[] {
+  let left = Math.max(0, paidCents);
+  return rows.map((r) => {
+    const paid = Math.min(left, r.amountCents);
+    left -= paid;
+    return { ...r, paidCents: paid, status: paid >= r.amountCents ? 'paid' : paid > 0 ? 'partial' : 'open' };
+  });
+}
+
+/** Data da próxima parcela que ainda falta (null quando tudo foi pago). */
+export const nextInstallmentDue = (installments: SaleInstallment[]) => installments.find((i) => i.status !== 'paid')?.dueDate ?? null;
+
+/** O que falta receber da venda, por data: cada parcela em aberto, ou o saldo todo na data combinada. */
+export function pendingParts(s: Pick<Sale, 'installments' | 'dueDate' | 'balanceCents'>): { dueDate: string | null; amountCents: number }[] {
+  if (s.balanceCents <= 0) return [];
+  if (!s.installments.length) return [{ dueDate: s.dueDate, amountCents: s.balanceCents }];
+  return s.installments.filter((i) => i.status !== 'paid').map((i) => ({ dueDate: i.dueDate, amountCents: i.amountCents - i.paidCents }));
 }
 
 export interface Payable {
@@ -673,8 +729,15 @@ export interface CatalogPart {
   lastPage: number;
   status: 'pending' | 'done' | 'error';
   items: number;
+  /** Motivo da falha (na fila: o da última tentativa, antes de tentar de novo). */
   error: string | null;
   hasFile: boolean;
+  /** Leituras já tentadas desde o envio. */
+  attempts: number;
+  /** Depois de uma falha: quando o servidor tenta de novo. */
+  nextTryAt: string | null;
+  /** Sendo lida agora pelo servidor. */
+  reading: boolean;
 }
 
 export interface Catalog {
@@ -699,7 +762,20 @@ export interface Catalog {
   cycleHint: CycleHint | null;
   /** Sem ciclo: a sugestão para a tela pedir até quando vale. */
   cycleSuggestion: { name: string; startDate: string; endDate: string; days: number } | null;
+  /** Quando o servidor terminou de ler todas as partes enviadas (null: lendo, ou revista de antes do #29). */
+  finishedAt: string | null;
 }
+
+/** Revistas lidas que a loja ainda não viu, e quantas partes ainda estão na fila (para o aviso). */
+export interface CatalogNews {
+  reading: number;
+  finished: { id: string; title: string; items: number; promos: number; errors: number }[];
+}
+
+/** Leituras de uma parte antes de desistir: a primeira e mais 3 tentativas. */
+export const CATALOG_MAX_ATTEMPTS = 4;
+/** Espera antes de tentar de novo, em minutos, depois da 1ª, 2ª e 3ª falha. */
+export const CATALOG_RETRY_MINUTES = [1, 3, 10] as const;
 
 /** Item de revista de um ciclo em vigor, para escolher na venda e no pedido. */
 export interface CatalogOffer {
@@ -765,6 +841,27 @@ export function splitPages(pages: number, size = CATALOG_PART_PAGES) {
   const out: { firstPage: number; lastPage: number }[] = [];
   for (let first = 1; first <= pages; first += size) out.push({ firstPage: first, lastPage: Math.min(pages, first + size - 1) });
   return out;
+}
+
+// Nome genérico (#29): na revista o nome costuma ficar no título do bloco e, junto do código, só a variação
+// ("Refil", "Regular", "Kit", o tamanho). Esse nome sozinho não serve para buscar nem para comparar.
+const GENERIC_WORDS = new Set([
+  'refil', 'refis', 'refill', 'recarga', 'kit', 'regular', 'embalagem', 'unidade', 'unid', 'und', 'tradicional', 'normal', 'mini', 'miniatura',
+  'tamanho', 'grande', 'pequeno', 'medio', 'versao', 'opcao', 'produto', 'item', 'cor', 'tom', 'novo', 'nova', 'com', 'sem', 'para', 'promocional',
+]);
+const SIZE_TOKEN = /^(\d+([.,]\d+)?(ml|g|kg|l|mg|un)?|ml|g|kg|l|mg|un|x)$/;
+
+/** O nome não diz qual é o produto ("Refil", "Kit", "Refil 400 ml"). */
+export function isGenericName(name: string | null | undefined) {
+  const words = foldKey(name).split(' ').filter((w) => w && !SIZE_TOKEN.test(w));
+  return !words.some((w) => w.length >= 3 && !GENERIC_WORDS.has(w));
+}
+
+/** Nome completo do item: o genérico ("Refil") ganha o título do bloco ("Tododia Algodão Hidratante Refil"). */
+export function fullCatalogName(name: string, line: string | null | undefined) {
+  const title = line?.trim();
+  if (!isGenericName(name) || !title || isGenericName(title)) return name;
+  return foldKey(title).includes(foldKey(name)) ? title : `${title} ${name}`;
 }
 
 /** Promoção de verdade: preço "de" maior que o "por", % de desconto ou um texto de oferta. */

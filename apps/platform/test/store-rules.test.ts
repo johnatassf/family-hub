@@ -17,6 +17,12 @@ import {
   splitPages,
   suggestNextCycle,
   toCsv,
+  allocateInstallments,
+  monthlyDates,
+  pendingParts,
+  splitInstallments,
+  fullCatalogName,
+  isGenericName,
 } from '@familia/store/shared';
 
 describe('marcas', () => {
@@ -130,5 +136,46 @@ describe('revista', () => {
     expect(normalizeCatalogItem({ ...base, priceCents: 8000, regularPriceCents: 10000, discountPct: null })).toMatchObject({ discountPct: 20, isPromo: true });
     expect(normalizeCatalogItem({ ...base, priceCents: 8000, regularPriceCents: 8000, discountPct: null })).toMatchObject({ regularPriceCents: null, isPromo: false });
     expect(normalizeCatalogItem({ ...base, priceCents: 8000, regularPriceCents: null, discountPct: null, promoText: ' leve 3 pague 2 ' })).toMatchObject({ promoText: 'leve 3 pague 2', isPromo: true });
+  });
+});
+
+describe('fiado parcelado', () => {
+  it('as parcelas caem no mesmo dia de cada mês, com o fim do mês e a virada do ano', () => {
+    expect(monthlyDates('2026-12-20', 2)).toEqual(['2026-12-20', '2027-01-20']);
+    expect(monthlyDates('2027-01-31', 3)).toEqual(['2027-01-31', '2027-02-28', '2027-03-31']);
+  });
+
+  it('divide o total igual; os centavos que sobram vão na 1ª', () => {
+    expect(splitInstallments(10000, 3)).toEqual([3334, 3333, 3333]);
+    expect(splitInstallments(9000, 1)).toEqual([9000]);
+  });
+
+  it('os recebimentos quitam as parcelas em ordem; o que falta sai por data', () => {
+    const rows = [
+      { number: 1, dueDate: '2026-12-20', amountCents: 5000 },
+      { number: 2, dueDate: '2027-01-15', amountCents: 5000 },
+    ];
+    const inst = allocateInstallments(rows, 7000);
+    expect(inst.map((i) => [i.status, i.paidCents])).toEqual([
+      ['paid', 5000],
+      ['partial', 2000],
+    ]);
+    expect(pendingParts({ installments: inst, dueDate: '2027-01-15', balanceCents: 3000 })).toEqual([{ dueDate: '2027-01-15', amountCents: 3000 }]);
+    // venda antiga, de uma data só
+    expect(pendingParts({ installments: [], dueDate: '2026-12-20', balanceCents: 4000 })).toEqual([{ dueDate: '2026-12-20', amountCents: 4000 }]);
+  });
+});
+
+describe('nome da revista (#29)', () => {
+  it('reconhece nome genérico: só variação, tamanho ou palavras vazias', () => {
+    for (const n of ['Refil', 'REFIL 400 ml', 'Kit', 'Regular', 'Embalagem promocional', '75g', '']) expect(isGenericName(n), n).toBe(true);
+    for (const n of ['Kaiak Colônia', 'Ekos Castanha Refil', 'Una Batom Nude', 'Luna']) expect(isGenericName(n), n).toBe(false);
+  });
+  it('junta o título do bloco ao nome genérico, sem repetir', () => {
+    expect(fullCatalogName('Refil', 'Tododia Algodão Hidratante')).toBe('Tododia Algodão Hidratante Refil');
+    expect(fullCatalogName('Refil', 'Tododia Algodão Hidratante Refil')).toBe('Tododia Algodão Hidratante Refil');
+    expect(fullCatalogName('Kaiak Colônia', 'Kaiak')).toBe('Kaiak Colônia');
+    expect(fullCatalogName('Refil', null)).toBe('Refil');
+    expect(fullCatalogName('Refil', 'Kit')).toBe('Refil');
   });
 });

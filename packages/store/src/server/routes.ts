@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { fail, parseJson } from '@familia/core';
-import { CATALOG_PART_PAGES, CATEGORIES, PAYMENT_METHODS } from '../shared';
+import { CATALOG_PART_PAGES, CATEGORIES, MAX_INSTALLMENTS, PAYMENT_METHODS } from '../shared';
 import { type StoreEnv, requireBusiness, todayBR } from './access';
 import * as ai from './ai';
 import * as brands from './brands';
@@ -67,6 +67,11 @@ const saleSchema = z
     discountCents: money.optional(),
     paymentMethod: z.enum(PAYMENT_METHODS),
     dueDate: day.nullable().optional(),
+    installments: z
+      .array(z.object({ dueDate: day, amountCents: money.min(1) }).strict())
+      .max(MAX_INSTALLMENTS)
+      .nullable()
+      .optional(),
     notes: text(500).nullable().optional(),
   })
   .strict();
@@ -530,8 +535,10 @@ function registerCatalogRoutes(b: Hono<StoreEnv>) {
     return c.json({ ok: true });
   });
 
-  // Revista: cria, recebe cada parte (PDF já cortado no navegador), relê e liga os itens aos produtos.
+  // Revista: cria, recebe cada parte (PDF já cortado no navegador), põe na fila de leitura e liga os itens aos produtos.
   b.get('/catalogs', async (c) => c.json(await catalogs.listCatalogs(c.env.DB, c.var.biz)));
+  // Para o aviso de revista pronta (o app consulta enquanto há partes na fila).
+  b.get('/catalog-news', async (c) => c.json(await catalogs.catalogNews(c.env.DB, c.var.biz)));
   b.post('/catalogs', async (c) => {
     const body = await parseJson(
       c.req.raw,
@@ -548,7 +555,15 @@ function registerCatalogRoutes(b: Hono<StoreEnv>) {
     const pdf = await binaryBody(c.req.raw, 24 * 1024 * 1024);
     return c.json(await catalogs.uploadPart(c.env, c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')), pdf));
   });
-  b.post('/catalogs/:id/parts/:part/read', async (c) => c.json(await catalogs.readPart(c.env, c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')))));
+  b.post('/catalogs/:id/parts/:part/read', async (c) => c.json(await catalogs.rereadPart(c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')))));
+  b.post('/catalogs/:id/reread', async (c) => {
+    const { all } = await parseJson(c.req.raw, z.object({ all: z.boolean().optional() }).strict());
+    return c.json(await catalogs.rereadCatalog(c.env.DB, c.var.biz, c.req.param('id'), all ?? false));
+  });
+  b.post('/catalogs/:id/seen', async (c) => {
+    await catalogs.markCatalogSeen(c.env.DB, c.var.biz, c.req.param('id'));
+    return c.json({ ok: true });
+  });
   b.get('/catalogs/:id/parts/:part/file', async (c) => fileResponse(await catalogs.partFile(c.env, c.env.DB, c.var.biz, c.req.param('id'), partNumber(c.req.param('part')))));
   b.put('/catalogs/:id/cycle', async (c) => {
     const body = await parseJson(

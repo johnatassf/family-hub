@@ -12,6 +12,13 @@ export interface ModuleHooks {
   onUserDeleted?(env: CoreEnv, userId: string): Promise<void>;
 }
 
+/** Rotinas agendadas do Worker (wrangler.jsonc → triggers.crons); cada módulo escolhe em qual roda. */
+export const CRON = {
+  /** 09:00 UTC = 06:00 em Brasília. */
+  daily: '0 9 * * *',
+  everyMinute: '* * * * *',
+} as const;
+
 const registry = new Map<string, ModuleHooks>();
 
 export const registerModuleHooks = (hooks: ModuleHooks) => {

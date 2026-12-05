@@ -8,6 +8,7 @@ import { addDays } from './api';
 import { BrandDot } from './brands';
 import { useBiz } from './context';
 import { CustomerPicker } from './customerPicker';
+import { InstallmentsField, initialDates, installmentsError, installmentsInput } from './installments';
 import { Modal } from './modal';
 
 const fold = (s: string | null | undefined) =>
@@ -44,7 +45,7 @@ export function EditSaleModal({ sale, onClose }: { sale: Sale; onClose: () => vo
   const [date, setDate] = useState(sale.date);
   const [customerId, setCustomerId] = useState(sale.customerId ?? '');
   const [method, setMethod] = useState<PaymentMethod>(sale.paymentMethod);
-  const [dueDate, setDueDate] = useState(sale.dueDate ?? addDays(sale.date, 30));
+  const [dueDates, setDueDates] = useState(() => initialDates(sale.installments, sale.dueDate, addDays(sale.date, 30)));
   const [discount, setDiscount] = useState(sale.discountCents ? centsToInput(sale.discountCents) : '');
   const [notes, setNotes] = useState(sale.notes ?? '');
   const [search, setSearch] = useState('');
@@ -81,7 +82,8 @@ export function EditSaleModal({ sale, onClose }: { sale: Sale; onClose: () => vo
         })),
         discountCents,
         paymentMethod: method,
-        dueDate: method === 'fiado' ? dueDate : null,
+        dueDate: method === 'fiado' ? dueDates[0]! : null,
+        installments: method === 'fiado' ? installmentsInput(dueDates, total) : null,
         notes: notes.trim() || null,
       }),
     onSuccess: () => (qc.invalidateQueries({ queryKey: key }), onClose()),
@@ -93,6 +95,7 @@ export function EditSaleModal({ sale, onClose }: { sale: Sale; onClose: () => vo
     if (lines.some((l) => parseBRL(l.price) === null)) return setError('Informe o preço de todos os itens.');
     if (discountCents > subtotal) return setError('O desconto é maior que o total.');
     if (method === 'fiado' && !customerId) return setError('Fiado precisa de cliente.');
+    if (method === 'fiado' && installmentsError(dueDates)) return setError(installmentsError(dueDates));
     if (received > total) return setError(`Ela já pagou ${formatBRL(received)} desta compra; o total não pode ficar menor que isso.`);
     setError(null);
     save.mutate();
@@ -227,9 +230,13 @@ export function EditSaleModal({ sale, onClose }: { sale: Sale; onClose: () => vo
           </div>
         </div>
         {method === 'fiado' && (
-          <Field label="Pagamento combinado para" hint={!customerId ? 'Escolha a cliente: fiado precisa de cliente.' : undefined}>
-            <Input type="date" value={dueDate} min={date} onChange={(e) => setDueDate(e.target.value)} />
-          </Field>
+          <InstallmentsField
+            totalCents={total}
+            dates={dueDates}
+            onChange={setDueDates}
+            paidCents={received}
+            hint={!customerId ? 'Escolha a cliente: fiado precisa de cliente.' : undefined}
+          />
         )}
         {paymentNote && <p className="rounded-xl bg-card-2 px-3 py-2 text-xs text-ink-2">{paymentNote}</p>}
 

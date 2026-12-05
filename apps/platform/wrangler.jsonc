@@ -64,7 +64,8 @@
       // Com domínio na Cloudflare + Workers Paid, dá para voltar ao Email Service: "send_email": [{ "name": "EMAIL" }]
       // (o binding EMAIL tem prioridade sobre o Brevo).
       // 09:00 UTC = 06:00 em Brasília: sincronização diária das conexões.
-      "triggers": { "crons": ["0 9 * * *"] },
+      // A cada minuto: leitura das revistas que estão na fila (#29). Os valores batem com CRON no core.
+      "triggers": { "crons": ["0 9 * * *", "* * * * *"] },
       "vars": {
         "APP_NAME": "Família",
         // Endereço exato do app: o login e a checagem de CSRF comparam com ele.

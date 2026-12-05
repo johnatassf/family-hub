@@ -58,7 +58,10 @@ function SaleCard({ s, onEdit }: { s: Sale; onEdit?: (s: Sale) => void }) {
       </p>
       {s.paymentMethod === 'fiado' && s.status !== 'canceled' && (
         <p className="mt-1 text-xs text-muted">
-          Fiado{s.dueDate ? `, combinado para ${formatDate(s.dueDate)}` : ''} · pago {formatBRL(s.paidCents)}
+          {s.installments.length > 1
+            ? `Fiado em ${s.installments.length}x (${s.installments.map((i) => formatDate(i.dueDate).slice(0, 5)).join(', ')})`
+            : `Fiado${s.dueDate ? `, combinado para ${formatDate(s.dueDate)}` : ''}`}{' '}
+          · pago {formatBRL(s.paidCents)}
           {s.balanceCents > 0 ? ` · falta ${formatBRL(s.balanceCents)}` : ''}
         </p>
       )}

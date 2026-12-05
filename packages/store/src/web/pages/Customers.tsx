@@ -29,10 +29,11 @@ import {
   useSort,
   whatsappLink,
 } from '@familia/ui';
-import { type Customer, ORDER_STATUS_LABEL, PAYMENT_LABEL, type PaymentMethod, type Sale, formatBRL } from '../../shared';
+import { type Customer, ORDER_STATUS_LABEL, PAYMENT_LABEL, type PaymentMethod, type Sale, formatBRL, pendingParts } from '../../shared';
 import { todayBR } from '../api';
 import { useBiz } from '../context';
 import { DueTag } from '../due';
+import { Forecast, InstallmentList } from '../installments';
 import { Chips, RowMenu, Tabs } from '../menu';
 import { Modal } from '../modal';
 import { EditOrderModal, NewOrderModal } from '../orders';
@@ -249,7 +250,8 @@ function Row({ k, v, tone }: { k: string; v: ReactNode; tone?: 'danger' | 'posit
 function ReceiveInline({ sale, onDone }: { sale: Sale; onDone: () => void }) {
   const { api, key } = useBiz();
   const qc = useQueryClient();
-  const [amount, setAmount] = useState(centsToInput(sale.balanceCents));
+  // Parcelado: sugere a próxima parcela (ou o que falta dela).
+  const [amount, setAmount] = useState(centsToInput(pendingParts(sale)[0]?.amountCents ?? sale.balanceCents));
   const [method, setMethod] = useState<Exclude<PaymentMethod, 'fiado'>>('pix');
   const cents = parseBRL(amount) ?? 0;
   const pay = useMutation({
@@ -530,6 +532,8 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
           )
         ) : tab === 'fiado' ? (
           open.length ? (
+            <>
+            <Forecast sales={open} today={today} />
             <ul className={listClass}>
               {open.map((s) => {
                 return (
@@ -546,6 +550,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
                         {s.dueDate && <DueTag due={s.dueDate} today={today} />}
                       </span>
                     </div>
+                    <InstallmentList installments={s.installments} today={today} className="mt-2" />
                     {s.payments.length > 0 && <p className="mt-1 text-xs text-muted">Pagamentos: {s.payments.map((p) => `${formatDate(p.date)} ${formatBRL(p.amountCents)}`).join(' · ')}</p>}
                     {canWrite &&
                       (receiving === s.id ? (
@@ -564,6 +569,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
                 );
               })}
             </ul>
+            </>
           ) : (
             <Empty>Nada em aberto. 🎉</Empty>
           )

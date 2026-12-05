@@ -25,16 +25,18 @@ import {
   sortRows,
   whatsappLink,
 } from '@familia/ui';
-import { PAYMENT_LABEL, type PaymentMethod, type Sale, formatBRL } from '../../shared';
+import { PAYMENT_LABEL, type PaymentMethod, type Sale, formatBRL, pendingParts } from '../../shared';
 import { addDays, todayBR } from '../api';
 import { useBiz } from '../context';
 import { DueTag, shortDate } from '../due';
+import { Forecast, InstallmentList } from '../installments';
 import { Chips } from '../menu';
 
 function ReceiveForm({ sale, onDone }: { sale: Sale; onDone: () => void }) {
   const { api, key } = useBiz();
   const qc = useQueryClient();
-  const [amount, setAmount] = useState(centsToInput(sale.balanceCents));
+  // Parcelado: sugere a próxima parcela (ou o que falta dela); dá para mudar o valor.
+  const [amount, setAmount] = useState(centsToInput(pendingParts(sale)[0]?.amountCents ?? sale.balanceCents));
   const [method, setMethod] = useState<Exclude<PaymentMethod, 'fiado'>>('pix');
   const pay = useMutation({
     mutationFn: () => api.addPayment(sale.id, { amountCents: parseBRL(amount) ?? 0, method }),
@@ -114,8 +116,11 @@ export function Receivables() {
   const open = sales.data ?? [];
   const debts = byCustomer(open);
   const total = open.reduce((a, s) => a + s.balanceCents, 0);
+  // Parcelado conta só as parcelas de cada período, não a venda toda.
+  const parts = open.flatMap((s) => pendingParts(s));
   const overdue = open.filter((s) => s.dueDate !== null && s.dueDate < today);
   const soon = open.filter((s) => s.dueDate !== null && s.dueDate >= today && s.dueDate <= week);
+  const sumParts = (f: (due: string) => boolean) => parts.reduce((a, p) => a + (p.dueDate && f(p.dueDate) ? p.amountCents : 0), 0);
   const daysOpen = (d: string) => Math.max(0, Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${d}T12:00:00Z`)) / 86400_000));
 
   const matchShow = (d: Debt) =>
@@ -152,11 +157,12 @@ export function Receivables() {
       {open.length > 0 && (
         <div className="mb-4 grid grid-cols-2 gap-2.5 lg:grid-cols-4 max-sm:[&>*:nth-child(n+3)]:hidden">
           <StatTile label="Total a receber" value={formatBRL(total)} sub={`${open.length} venda(s)`} />
-          <StatTile label="Vencido" tone={overdue.length ? 'danger' : undefined} value={formatBRL(overdue.reduce((a, s) => a + s.balanceCents, 0))} sub={`${overdue.length} venda(s)`} />
-          <StatTile label="Vence em 7 dias" value={formatBRL(soon.reduce((a, s) => a + s.balanceCents, 0))} sub={`${soon.length} venda(s)`} />
+          <StatTile label="Vencido" tone={overdue.length ? 'danger' : undefined} value={formatBRL(sumParts((d) => d < today))} sub={`${overdue.length} venda(s)`} />
+          <StatTile label="Vence em 7 dias" value={formatBRL(sumParts((d) => d >= today && d <= week))} sub={`${soon.length} venda(s)`} />
           <StatTile label="Sem data combinada" value={open.filter((s) => !s.dueDate).length} sub="combine uma data ao vender" />
         </div>
       )}
+      {open.length > 0 && <Forecast sales={open} today={today} />}
 
       {open.length > 0 && (
         <FilterBar
@@ -238,8 +244,8 @@ export function Receivables() {
                             <div className="text-right">
                               <div className="font-semibold text-ink tabular-nums">{formatBRL(s.balanceCents)}</div>
                               <div className="text-xs text-muted tabular-nums">
-                                de {formatBRL(s.totalCents)}
-                                {s.paidCents > 0 && ` · pagou ${formatBRL(s.paidCents)}`}
+                                <span className="block">de {formatBRL(s.totalCents)}</span>
+                                {s.paidCents > 0 && <span className="block">pagou {formatBRL(s.paidCents)}</span>}
                               </div>
                             </div>
                             {canWrite && receiving !== s.id && (
@@ -248,6 +254,7 @@ export function Receivables() {
                               </Button>
                             )}
                           </div>
+                          <InstallmentList installments={s.installments} today={today} className="mt-2" />
                           {receiving === s.id && <ReceiveForm sale={s} onDone={() => setReceiving(null)} />}
                         </li>
                       ))}

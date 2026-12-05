@@ -35,7 +35,8 @@ interface PlatformModule {
   // biome-ignore lint/suspicious/noExplicitAny: idem.
   connectRoutes?: () => Hono<any, any, any>;
   hooks: ModuleHooks;
-  scheduled?: (env: Env) => Promise<void>;
+  /** Roda em cada rotina agendada; o módulo olha o `cron` para saber qual é (veja CRON no core). */
+  scheduled?: (env: Env, cron: string) => Promise<void>;
 }
 
 /** Módulos da plataforma. Um módulo novo entra aqui e no menu do React (src/web/modules.ts). */
@@ -64,7 +65,7 @@ app.onError(handleError);
 
 export default {
   fetch: app.fetch,
-  async scheduled(_controller, env, ctx) {
-    for (const m of modules) if (m.scheduled) ctx.waitUntil(m.scheduled(env));
+  async scheduled(controller, env, ctx) {
+    for (const m of modules) if (m.scheduled) ctx.waitUntil(m.scheduled(env, controller.cron));
   },
 } satisfies ExportedHandler<Env>;

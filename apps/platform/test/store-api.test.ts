@@ -150,6 +150,65 @@ describe('fiado (a receber)', () => {
     const open = await json(await api(`${base()}/sales?status=open`, { session: lari }));
     expect(open).toEqual([]);
   });
+
+  it('fiado parcelado: uma data por parcela, recebimentos quitam em ordem e a cobrança anda para a próxima', async () => {
+    const plus = (d: number) => new Date(Date.parse(`${today}T12:00:00Z`) + d * 86400_000).toISOString().slice(0, 10);
+    const [late, second, third] = [plus(-5), plus(40), plus(70)];
+    const cust = (await post(lari, `${base()}/customers`, { name: 'Bia' })).id;
+    const body = (installments: { dueDate: string; amountCents: number }[]) => ({
+      date: plus(-10),
+      customerId: cust,
+      items: [{ description: 'Kit presente', qty: 1, unitPriceCents: 30000 }],
+      paymentMethod: 'fiado',
+      installments,
+    });
+    const saleOf = async (id: string) => (await json(await api(`${base()}/sales`, { session: lari }))).find((x: { id: string }) => x.id === id);
+    const dash = async () => (await json(await api(`${base()}/dashboard`, { session: lari }))).receivable;
+
+    // a soma tem de bater com o total, e as datas em ordem
+    expect((await api(`${base()}/sales`, { method: 'POST', session: lari, body: body([{ dueDate: late, amountCents: 10000 }, { dueDate: second, amountCents: 10000 }]) })).status).toBe(400);
+    expect((await api(`${base()}/sales`, { method: 'POST', session: lari, body: body([{ dueDate: second, amountCents: 15000 }, { dueDate: late, amountCents: 15000 }]) })).status).toBe(400);
+
+    const plan = [
+      { dueDate: late, amountCents: 10000 },
+      { dueDate: second, amountCents: 10000 },
+      { dueDate: third, amountCents: 10000 },
+    ];
+    const sale = await post(lari, `${base()}/sales`, body(plan));
+    let s = await saleOf(sale.id);
+    expect(s.dueDate).toBe(late);
+    expect(s.installments.map((i: { number: number; dueDate: string; status: string }) => [i.number, i.dueDate, i.status])).toEqual([
+      [1, late, 'open'],
+      [2, second, 'open'],
+      [3, third, 'open'],
+    ]);
+    // vencido é só a 1ª parcela, não a venda toda
+    expect(await dash()).toMatchObject({ totalCents: 30000, overdueCents: 10000 });
+
+    // pagou a 1ª e metade da 2ª: a cobrança passa para a 2ª
+    await post(lari, `${base()}/sales/${sale.id}/payments`, { amountCents: 15000, method: 'pix' });
+    s = await saleOf(sale.id);
+    expect(s.dueDate).toBe(second);
+    expect(s.installments.map((i: { status: string; paidCents: number }) => [i.status, i.paidCents])).toEqual([
+      ['paid', 10000],
+      ['partial', 5000],
+      ['open', 0],
+    ]);
+    expect(await dash()).toMatchObject({ totalCents: 15000, overdueCents: 0 });
+
+    // trocar a data da 3ª à mão (editar a venda) mantém o que já foi pago
+    const moved = plus(55);
+    expect((await api(`${base()}/sales/${sale.id}`, { method: 'PUT', session: lari, body: body([plan[0]!, plan[1]!, { dueDate: moved, amountCents: 10000 }]) })).status).toBe(200);
+    s = await saleOf(sale.id);
+    expect(s).toMatchObject({ dueDate: second, paidCents: 15000, balanceCents: 15000, status: 'open' });
+    expect(s.installments[2]).toMatchObject({ dueDate: moved, status: 'open' });
+
+    // pagar o resto quita todas as parcelas e fecha a venda
+    await post(lari, `${base()}/sales/${sale.id}/payments`, { amountCents: 15000, method: 'dinheiro' });
+    s = await saleOf(sale.id);
+    expect(s).toMatchObject({ status: 'paid', balanceCents: 0 });
+    expect(s.installments.every((i: { status: string }) => i.status === 'paid')).toBe(true);
+  });
 });
 
 describe('editar venda', () => {

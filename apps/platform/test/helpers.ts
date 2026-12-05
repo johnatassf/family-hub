@@ -1,8 +1,16 @@
-import { SELF, env } from 'cloudflare:test';
+import { SELF, createExecutionContext, createScheduledController, env, waitOnExecutionContext } from 'cloudflare:test';
 import { devOutboxKey } from '@familia/core';
+import worker from '../src/worker/index';
 
 export const ORIGIN = 'http://localhost';
 export const PASSWORD = 'senha-bem-forte-123';
+
+/** Roda a rotina a cada minuto do Worker (a que lê as revistas na fila, #29) e espera terminar. */
+export async function runMinuteCron() {
+  const ctx = createExecutionContext();
+  await worker.scheduled(createScheduledController({ cron: '* * * * *', scheduledTime: Date.now() }), env as never, ctx);
+  await waitOnExecutionContext(ctx);
+}
 
 export interface Session {
   cookie: string;
