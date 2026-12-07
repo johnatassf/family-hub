@@ -23,6 +23,22 @@ interface CartLine {
   source: 'stock' | 'order';
   brand: string | null;
   code: string | null;
+  /** Sem estoque para tudo (#31): só esta venda (baixa o que tem, sem ficar negativo) ou dar entrada antes de vender. */
+  stockMode?: 'cap' | 'in';
+  /** Quantas unidades entram no estoque (modo "in"). */
+  stockInQty?: number;
+  /** Custo unitário digitado na hora (texto do campo). */
+  costInput?: string;
+}
+
+/** Produto que controla estoque e não tem para a quantidade, ou que nunca teve estoque lançado. */
+function stockGap(l: CartLine, kind: Product['kind'] | undefined) {
+  if (l.source !== 'stock' || !l.productId || kind !== 'product') return null;
+  const missing = l.available === null ? l.qty : l.qty - Math.max(l.available, 0);
+  const short = l.available !== null && missing > 0;
+  // Sem estoque lançado: por padrão vende como sempre; dar entrada é opcional. Faltando: por padrão, só esta venda.
+  const mode = l.stockMode ?? (short ? 'cap' : undefined);
+  return { short, untracked: l.available === null, missing: Math.max(missing, 0), mode, inQty: l.stockInQty ?? Math.max(missing, 1) };
 }
 
 const SECTION = 'mt-4 mb-2 text-xs font-semibold tracking-wide text-muted uppercase first:mt-0';
@@ -142,7 +158,20 @@ export function Pos() {
         ? await api.createSale({
             date,
             customerId: customerId || null,
-            items: stockLines.map((l) => ({ productId: l.productId, description: l.productId ? null : l.description, qty: l.qty, unitPriceCents: l.unitPriceCents })),
+            items: stockLines.map((l) => {
+              const gap = stockGap(l, l.productId ? byId.get(l.productId)?.kind : undefined);
+              const cost = l.costInput ? parseBRL(l.costInput) : null;
+              return {
+                productId: l.productId,
+                description: l.productId ? null : l.description,
+                qty: l.qty,
+                unitPriceCents: l.unitPriceCents,
+                // Faltando estoque, a venda nunca deixa o estoque negativo; com entrada, as unidades entram antes.
+                stockIn: gap?.mode === 'in' ? gap.inQty : null,
+                capStock: gap?.mode === 'in' || gap?.mode === 'cap',
+                unitCostCents: gap && cost !== null ? cost : null,
+              };
+            }),
             discountCents,
             paymentMethod: method,
             dueDate: method === 'fiado' ? dueDates[0]! : null,
@@ -375,7 +404,11 @@ export function Pos() {
           {cart.length ? (
             <ul className="mb-4 grid gap-2">
               {cart.map((l) => {
-                const short = l.source === 'stock' && l.available !== null && l.qty > l.available;
+                const kind = l.productId ? byId.get(l.productId)?.kind : undefined;
+                const gap = stockGap(l, kind);
+                // Kit sem componentes para montar: só o aviso (o kit usa o estoque dos componentes).
+                const short = kind === 'kit' && l.source === 'stock' && l.available !== null && l.qty > l.available;
+                const productCost = l.productId ? byId.get(l.productId)?.costCents : null;
                 return (
                   <li key={l.key} className="rounded-lg border border-line px-3 py-2">
                     <div className="flex items-start justify-between gap-2 text-sm">
@@ -417,7 +450,77 @@ export function Pos() {
                       </div>
                     )}
                     {l.source === 'order' && <p className="mt-1 text-xs text-muted">Vira encomenda em Pedidos; cobra na entrega.</p>}
-                    {short && <p className="mt-1 text-xs text-warn">! Estoque registrado: {l.available}. A venda baixa mesmo assim — confira o estoque.</p>}
+                    {short && <p className="mt-1 text-xs text-warn">! Dá para montar {l.available} kit(s) com o estoque. A venda baixa os componentes mesmo assim — confira o estoque.</p>}
+                    {l.source === 'stock' && l.unitPriceCents === 0 && <p className="mt-1 text-xs text-warn">! Item sem preço: confira o valor.</p>}
+                    {gap && gap.untracked && !gap.mode && (
+                      <button type="button" className="mt-1 text-xs font-semibold text-accent hover:underline" onClick={() => update(l.key, { stockMode: 'in' })}>
+                        Esse produto não tem estoque lançado · dar entrada agora
+                      </button>
+                    )}
+                    {gap?.mode && (
+                      <div className="mt-2 grid gap-2 rounded-lg bg-card-2 p-2 text-xs">
+                        <p className="text-ink-2">
+                          {gap.untracked ? 'Esse produto não tem estoque lançado.' : `Estoque registrado: ${l.available}. Faltam ${gap.missing}.`} Como lançar?
+                        </p>
+                        <div className="flex flex-wrap gap-1" role="radiogroup" aria-label={`Estoque de ${l.description}`}>
+                          {(
+                            [
+                              ['cap', 'Só esta venda'],
+                              ['in', 'Dar entrada no estoque'],
+                            ] as const
+                          ).map(([m, label]) => (
+                            <button
+                              key={m}
+                              type="button"
+                              role="radio"
+                              aria-checked={gap.mode === m}
+                              onClick={() => update(l.key, { stockMode: m })}
+                              className={cx(
+                                'rounded-md border px-2.5 py-1 font-medium',
+                                gap.mode === m ? 'border-accent bg-accent-soft text-accent' : 'border-line-strong text-ink-2 hover:text-ink',
+                              )}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <p className="text-muted">
+                          {gap.mode === 'cap'
+                            ? gap.untracked
+                              ? 'A venda conta normalmente e o estoque continua sem controle.'
+                              : `Baixa o que tem (${Math.max(l.available ?? 0, 0)}) e o resto sai só nesta venda: o estoque não fica negativo.`
+                            : 'Registra a mercadoria que chegou (como uma compra) e a venda baixa dela. O que sobrar fica no estoque.'}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {gap.mode === 'in' && (
+                            <label className="flex items-center gap-1.5 text-ink-2">
+                              Chegaram
+                              <Input
+                                className="w-16 py-1 text-center"
+                                type="number"
+                                min={1}
+                                value={gap.inQty}
+                                onChange={(e) => update(l.key, { stockInQty: Math.max(1, Number(e.target.value) || 1) })}
+                                aria-label="Unidades que entram no estoque"
+                              />
+                              un.
+                            </label>
+                          )}
+                          <label className="flex items-center gap-1.5 text-ink-2">
+                            Custo un.
+                            <Input
+                              className="w-24 py-1"
+                              inputMode="decimal"
+                              placeholder={productCost != null ? centsToInput(productCost) : 'opcional'}
+                              value={l.costInput ?? ''}
+                              onChange={(e) => update(l.key, { costInput: e.target.value })}
+                              aria-label="Custo unitário"
+                            />
+                          </label>
+                        </div>
+                        {productCost == null && !l.costInput && <p className="text-muted">Sem custo, o lucro dessa venda não entra no relatório. Informe se souber.</p>}
+                      </div>
+                    )}
                   </li>
                 );
               })}

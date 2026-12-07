@@ -507,7 +507,8 @@ function KitRow({ kit, catalog, open, onToggle }: { kit: Product; catalog: Produ
 type Show = 'todos' | 'conferir' | 'revista' | 'acabando';
 
 const KIND_PLURAL: Record<ProductKind, [string, string]> = { product: ['produto', 'produtos'], kit: ['kit', 'kits'], supply: ['insumo', 'insumos'] };
-const isLow = (p: Product) => p.stockQty !== null && p.minStock !== null && p.stockQty <= p.minStock;
+/** Acabando: no mínimo ou abaixo, ou com estoque negativo (venda lançada sem dar entrada antes, #31). */
+const isLow = (p: Product) => p.stockQty !== null && (p.stockQty < 0 || (p.minStock !== null && p.stockQty <= p.minStock));
 
 export function Products() {
   const { api, key, canWrite } = useBiz();

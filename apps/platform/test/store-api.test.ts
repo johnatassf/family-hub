@@ -127,6 +127,48 @@ describe('produtos, kits e vendas', () => {
     const r = await json(await api(`${base()}/products/${perfume}/stock`, { method: 'POST', session: lari, body: { delta: 5, reason: 'purchase', unitCostCents: 10000 } }));
     expect(r).toEqual({ stockQty: 10, costCents: 9500 });
   });
+
+  it('produto sem estoque na venda: só esta venda (sem estoque negativo) ou dar entrada na hora, com custo (#31)', async () => {
+    const stockOf = async (id: string) =>
+      (await env.DB.prepare(`SELECT stock_qty, cost_cents FROM biz_products WHERE id = ?`).bind(id).first<{ stock_qty: number | null; cost_cents: number | null }>())!;
+    const saleItems = async (id: string) =>
+      (await json(await api(`${base()}/sales`, { session: lari }))).find((x: { id: string }) => x.id === id).items as { unitCostCents: number | null }[];
+    const batom = (await post(lari, `${base()}/products`, { kind: 'product', name: 'Batom Una', priceCents: 3990, stockQty: 1 })).id;
+    const creme = (await post(lari, `${base()}/products`, { kind: 'product', name: 'Creme Ekos', priceCents: 4990 })).id;
+
+    // Só esta venda: tem 1, vende 3 → baixa 1 e o estoque não fica negativo; o custo dito na hora entra no produto sem custo.
+    const s1 = await post(lari, `${base()}/sales`, { date: today, items: [{ productId: batom, qty: 3, unitPriceCents: 3990, capStock: true, unitCostCents: 1800 }], paymentMethod: 'pix' });
+    expect(await stockOf(batom)).toEqual({ stock_qty: 0, cost_cents: 1800 });
+    expect((await saleItems(s1.id))[0]!.unitCostCents).toBe(1800);
+    // Cancelar devolve só o que saiu do estoque.
+    await api(`${base()}/sales/${s1.id}/cancel`, { method: 'POST', session: lari });
+    expect((await stockOf(batom)).stock_qty).toBe(1);
+
+    // Dar entrada: o creme nunca teve estoque; chegam 3 a R$ 26 e vende 1 → fica 2.
+    const s2 = await post(lari, `${base()}/sales`, {
+      date: today,
+      items: [{ productId: creme, qty: 1, unitPriceCents: 4990, stockIn: 3, capStock: true, unitCostCents: 2600 }],
+      paymentMethod: 'dinheiro',
+    });
+    expect(await stockOf(creme)).toEqual({ stock_qty: 2, cost_cents: 2600 });
+    expect((await saleItems(s2.id))[0]!.unitCostCents).toBe(2600);
+    // Com estoque, a entrada faz a média (2 a R$ 26 + 2 a R$ 30 = R$ 28); vende 5 com 4 → zera, sem ficar negativo.
+    await post(lari, `${base()}/sales`, { date: today, items: [{ productId: creme, qty: 5, unitPriceCents: 4990, stockIn: 2, capStock: true, unitCostCents: 3000 }], paymentMethod: 'pix' });
+    expect(await stockOf(creme)).toEqual({ stock_qty: 0, cost_cents: 2800 });
+    // Cancelar a venda com entrada: a mercadoria que chegou continua; volta só o que foi vendido.
+    await api(`${base()}/sales/${s2.id}/cancel`, { method: 'POST', session: lari });
+    expect((await stockOf(creme)).stock_qty).toBe(1);
+    const moves = (await env.DB.prepare(`SELECT reason, qty_delta FROM biz_stock_moves WHERE product_id = ? ORDER BY created_at, rowid`).bind(creme).all()).results;
+    expect(moves.filter((m) => m.reason === 'purchase').map((m) => m.qty_delta)).toEqual([3, 2]);
+
+    // Sem as opções, continua como antes (a venda baixa tudo).
+    await post(lari, `${base()}/sales`, { date: today, items: [{ productId: batom, qty: 2, unitPriceCents: 3990 }], paymentMethod: 'pix' });
+    expect((await stockOf(batom)).stock_qty).toBe(-1);
+    // Kit não tem estoque próprio.
+    const kit = (await post(lari, `${base()}/products`, { kind: 'kit', name: 'Kit', priceCents: 9000 })).id;
+    const bad = await api(`${base()}/sales`, { method: 'POST', session: lari, body: { date: today, items: [{ productId: kit, qty: 1, unitPriceCents: 9000, stockIn: 1 }], paymentMethod: 'pix' } });
+    expect(bad.status).toBe(400);
+  });
 });
 
 describe('fiado (a receber)', () => {

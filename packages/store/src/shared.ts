@@ -84,6 +84,12 @@ export interface SaleItemInput {
   description?: string | null;
   qty: number;
   unitPriceCents: number;
+  /** Produto sem estoque registrado (#31): entram N unidades no estoque antes da venda (entrada de mercadoria). */
+  stockIn?: number | null;
+  /** Vende sem deixar o estoque negativo: baixa só o que tem e o resto sai só nesta venda. */
+  capStock?: boolean;
+  /** Custo unitário informado na hora: custo da entrada e do item (para o lucro). Produto sem custo passa a ter este. */
+  unitCostCents?: number | null;
 }
 
 export interface Sale {

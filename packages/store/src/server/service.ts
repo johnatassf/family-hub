@@ -521,6 +521,8 @@ async function checkSaleInput(db: D1Database, biz: BizCtx, input: SaleInput) {
 /**
  * Itens da venda com o custo do momento e quanto cada produto baixa do estoque (kit baixa os componentes).
  * `keep`: na edição, os itens que já estavam na venda mantêm o custo do dia em que foram vendidos.
+ * Produto sem estoque registrado (#31): `stockIn` dá entrada antes de vender (custo médio, como em Produtos → Entrada);
+ * `capStock` vende sem deixar o estoque negativo; `unitCostCents` é o custo dito na hora.
  */
 async function priceItems(db: D1Database, biz: BizCtx, input: SaleItemInput[], keep = new Map<string, { productId: string | null; unitCost: number | null }>()) {
   const productIds = [...new Set(input.map((i) => i.productId).filter((x): x is string => Boolean(x)))];
@@ -542,17 +544,43 @@ async function priceItems(db: D1Database, biz: BizCtx, input: SaleItemInput[], k
   }
 
   const stockDelta = new Map<string, number>();
+  /** Entradas de mercadoria feitas na própria venda: quanto entra e o custo médio que fica. */
+  const purchases = new Map<string, { qty: number; cost: number | null }>();
+  /** Produto sem custo que ganhou o custo dito na venda. */
+  const fillCost = new Map<string, number>();
+  // Estoque e custo de cada produto conforme os itens da venda vão sendo vistos (o mesmo produto pode vir 2 vezes).
+  const live = new Map([...products].map(([id, p]) => [id, { qty: p.stock_qty, cost: p.cost_cents }]));
   let subtotal = 0;
   const items = input.map((i) => {
     const p = i.productId ? products.get(i.productId)! : null;
     if (!p && !i.description?.trim()) fail(400, 'VALIDATION', 'Item sem produto precisa de descrição.');
+    if ((i.stockIn || i.capStock) && p?.kind !== 'product') fail(400, 'VALIDATION', 'Só produto tem estoque próprio (o kit usa o estoque dos componentes).');
     let unitCost: number | null = p?.cost_cents ?? null;
     if (p?.kind === 'kit') {
       const comps = kitComponents.get(i.productId!) ?? [];
       unitCost = comps.length ? kitCost(comps.map((c) => ({ qty: c.qty, costCents: c.cost_cents }))) : null;
       for (const c of comps) if (c.stock_qty !== null) stockDelta.set(c.component_id, (stockDelta.get(c.component_id) ?? 0) - c.qty * i.qty);
-    } else if (p && p.stock_qty !== null) {
-      stockDelta.set(i.productId!, (stockDelta.get(i.productId!) ?? 0) - i.qty);
+    } else if (p) {
+      const st = live.get(i.productId!)!;
+      const typed = i.unitCostCents ?? null;
+      if (i.stockIn) {
+        // Entrada: o custo vira a média ponderada (o estoque negativo de antes não entra na média).
+        const before = Math.max(st.qty ?? 0, 0);
+        const inCost = typed ?? st.cost;
+        if (inCost !== null) st.cost = before > 0 && st.cost !== null ? Math.round((st.cost * before + inCost * i.stockIn) / (before + i.stockIn)) : inCost;
+        st.qty = (st.qty ?? 0) + i.stockIn;
+        const pu = purchases.get(i.productId!) ?? { qty: 0, cost: null };
+        purchases.set(i.productId!, { qty: pu.qty + i.stockIn, cost: st.cost });
+      } else if (typed !== null && st.cost === null) {
+        st.cost = typed;
+        fillCost.set(i.productId!, typed);
+      }
+      unitCost = typed ?? st.cost;
+      if (st.qty !== null) {
+        const out = i.capStock ? Math.min(i.qty, Math.max(st.qty, 0)) : i.qty;
+        st.qty -= out;
+        if (out) stockDelta.set(i.productId!, (stockDelta.get(i.productId!) ?? 0) - out);
+      }
     }
     const kept = i.id ? keep.get(i.id) : undefined;
     if (kept && kept.productId === (i.productId ?? null)) unitCost = kept.unitCost;
@@ -560,7 +588,7 @@ async function priceItems(db: D1Database, biz: BizCtx, input: SaleItemInput[], k
     subtotal += total;
     return { id: newId(), productId: i.productId ?? null, description: p?.name ?? i.description!.trim(), qty: i.qty, unitPrice: i.unitPriceCents, unitCost, total };
   });
-  return { items, stockDelta, subtotal };
+  return { items, stockDelta, subtotal, purchases, fillCost };
 }
 
 const insertItem = (db: D1Database, saleId: string, it: Awaited<ReturnType<typeof priceItems>>['items'][number]) =>
@@ -575,7 +603,7 @@ const insertItem = (db: D1Database, saleId: string, it: Awaited<ReturnType<typeo
 export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) {
   canWrite(biz);
   await checkSaleInput(db, biz, input);
-  const { items, stockDelta, subtotal } = await priceItems(db, biz, input.items);
+  const { items, stockDelta, subtotal, purchases, fillCost } = await priceItems(db, biz, input.items);
   const saleId = newId();
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
@@ -596,6 +624,14 @@ export async function createSale(db: D1Database, biz: BizCtx, input: SaleInput) 
   );
   if (plan) stmts.push(...insertInstallments(db, saleId, plan));
   for (const it of items) stmts.push(insertItem(db, saleId, it));
+  // Entrada de mercadoria feita na venda: antes da baixa (o produto passa a controlar estoque, se não controlava).
+  for (const [pid, pu] of purchases) {
+    stmts.push(db.prepare(`UPDATE biz_products SET stock_qty = COALESCE(stock_qty, 0) + ?, cost_cents = ?, updated_at = ? WHERE id = ?`).bind(pu.qty, pu.cost, now, pid));
+    stmts.push(db.prepare(`INSERT INTO biz_stock_moves (id, business_id, product_id, qty_delta, reason, ref_id, created_at) VALUES (?, ?, ?, ?, 'purchase', ?, ?)`).bind(newId(), biz.businessId, pid, pu.qty, saleId, now));
+  }
+  for (const [pid, cost] of fillCost) {
+    stmts.push(db.prepare(`UPDATE biz_products SET cost_cents = ?, updated_at = ? WHERE id = ? AND cost_cents IS NULL`).bind(cost, now, pid));
+  }
   for (const [pid, delta] of stockDelta) {
     stmts.push(db.prepare(`UPDATE biz_products SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ? AND stock_qty IS NOT NULL`).bind(delta, now, pid));
     stmts.push(db.prepare(`INSERT INTO biz_stock_moves (id, business_id, product_id, qty_delta, reason, ref_id, created_at) VALUES (?, ?, ?, ?, 'sale', ?, ?)`).bind(newId(), biz.businessId, pid, delta, saleId, now));
@@ -625,7 +661,9 @@ export async function updateSale(db: D1Database, biz: BizCtx, saleId: string, in
   const keep = new Map(
     (oldItems!.results as { id: string; product_id: string | null; unit_cost_cents: number | null }[]).map((i) => [i.id, { productId: i.product_id, unitCost: i.unit_cost_cents }]),
   );
-  const { items, stockDelta, subtotal } = await priceItems(db, biz, input.items, keep);
+  // Na edição o estoque acerta pela diferença; entrada de mercadoria fica para Produtos → Entrada.
+  const plain = input.items.map(({ stockIn: _in, capStock: _cap, unitCostCents: _cost, ...i }) => i);
+  const { items, stockDelta, subtotal } = await priceItems(db, biz, plain, keep);
   const discount = input.discountCents ?? 0;
   if (discount > subtotal) fail(400, 'VALIDATION', 'Desconto maior que o total.');
   const total = subtotal - discount;

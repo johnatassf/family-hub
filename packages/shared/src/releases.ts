@@ -13,6 +13,18 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '1.7',
+    date: '2026-12-07',
+    title: 'Vender produto sem estoque sem bagunçar o estoque',
+    items: [
+      'Loja · Venda: quando o produto não tem estoque para a quantidade vendida, a venda pergunta como lançar. “Só esta venda” baixa o que tem e o estoque não fica negativo.',
+      'Loja · Venda: “Dar entrada no estoque” registra a mercadoria que chegou (quantas unidades e o custo) e a venda já baixa dela; o que sobrar fica no estoque, com o custo médio atualizado.',
+      'Loja · Venda: produto que nunca teve estoque lançado vende como sempre, com a opção de dar entrada na hora. O custo informado na venda passa a ser o custo do produto que não tinha custo, para o lucro entrar no relatório.',
+      'Loja · Venda: item com preço zerado mostra um aviso para conferir o valor.',
+      'Loja · Produtos: o filtro “Acabando” também mostra os produtos com estoque negativo.',
+    ],
+  },
+  {
     version: '1.6',
     date: '2026-12-05',
     title: 'Fiado parcelado e revista lida em segundo plano',

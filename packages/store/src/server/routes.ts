@@ -59,6 +59,9 @@ const saleSchema = z
             description: text(200).nullable().optional(),
             qty: z.number().int().min(1).max(1000),
             unitPriceCents: money,
+            stockIn: z.number().int().min(1).max(1000).nullable().optional(),
+            capStock: z.boolean().optional(),
+            unitCostCents: money.nullable().optional(),
           })
           .strict(),
       )
