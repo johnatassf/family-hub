@@ -13,6 +13,17 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '1.8',
+    date: '2026-12-08',
+    title: 'Fiado com o valor de cada parcela do jeito que a cliente combinar',
+    items: [
+      'Loja · Fiado parcelado: além da data, agora dá para mudar o valor de qualquer parcela, na venda e ao editar a venda. Ex.: R$ 350 em 100 + 100 + 150.',
+      'Loja · Fiado parcelado: ao mudar o valor de uma parcela e sair do campo, o que falta é dividido sozinho entre as outras parcelas.',
+      'Loja · Fiado parcelado: se as parcelas não somarem o total da venda, aparece quanto falta ou quanto passou. “Dividir igual de novo” volta tudo para partes iguais.',
+      'Loja · O recibo no WhatsApp mostra o valor de cada parcela quando elas são diferentes.',
+    ],
+  },
+  {
     version: '1.7',
     date: '2026-12-07',
     title: 'Vender produto sem estoque sem bagunçar o estoque',

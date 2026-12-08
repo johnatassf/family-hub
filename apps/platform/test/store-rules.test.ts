@@ -21,6 +21,8 @@ import {
   monthlyDates,
   pendingParts,
   splitInstallments,
+  installmentAmounts,
+  installmentAmountsError,
   fullCatalogName,
   isGenericName,
 } from '@familia/store/shared';
@@ -148,6 +150,26 @@ describe('fiado parcelado', () => {
   it('divide o total igual; os centavos que sobram vão na 1ª', () => {
     expect(splitInstallments(10000, 3)).toEqual([3334, 3333, 3333]);
     expect(splitInstallments(9000, 1)).toEqual([9000]);
+  });
+
+  it('valor à mão: a parcela digitada fica e o que falta é dividido entre as outras', () => {
+    const d = (manual: (number | null)[]) => manual.map((manualCents, k) => ({ dueDate: `2027-0${k + 1}-10`, manualCents }));
+    // R$ 350 em 3x: automático divide igual
+    expect(installmentAmounts(d([null, null, null]), 35000)).toEqual([11668, 11666, 11666]);
+    // a 1ª em R$ 100 → as outras dividem os R$ 250
+    expect(installmentAmounts(d([10000, null, null]), 35000)).toEqual([10000, 12500, 12500]);
+    // a 1ª e a 2ª em R$ 100 → a 3ª fica com R$ 150; qualquer parcela pode ser a digitada
+    expect(installmentAmounts(d([10000, 10000, null]), 35000)).toEqual([10000, 10000, 15000]);
+    expect(installmentAmounts(d([null, null, 5000]), 35000)).toEqual([15000, 15000, 5000]);
+    expect(installmentAmountsError(d([10000, 10000, null]), 35000)).toBeNull();
+    // tudo à mão: a soma tem de bater
+    expect(installmentAmountsError(d([10000, 10000, 5000]), 35000)).toMatch(/faltam R\$\s100,00/);
+    expect(installmentAmountsError(d([10000, 10000, 15000]), 35000)).toBeNull();
+    // digitou mais que o total: a que sobrou ficaria zerada ou negativa
+    expect(installmentAmountsError(d([20000, 20000, null]), 35000)).toMatch(/Diminua/);
+    expect(installmentAmountsError(d([0, null, null]), 35000)).toMatch(/maior que zero/);
+    // 1 vez: sempre o total
+    expect(installmentAmounts(d([5000]), 35000)).toEqual([35000]);
   });
 
   it('os recebimentos quitam as parcelas em ordem; o que falta sai por data', () => {

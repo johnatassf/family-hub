@@ -149,6 +149,40 @@ export function splitInstallments(totalCents: number, count: number) {
   return Array.from({ length: n }, (_, k) => base + (k === 0 ? totalCents - base * n : 0));
 }
 
+/** Parcela sendo montada na tela: a data e o valor digitado à mão (null = automático). */
+export interface InstallmentDraft {
+  dueDate: string;
+  manualCents: number | null;
+}
+
+/**
+ * Valor de cada parcela: as digitadas à mão ficam como estão e o que falta do total é dividido igual
+ * entre as automáticas (ex.: R$ 350 em 3x com a 1ª em R$ 100 → 100, 125, 125).
+ */
+export function installmentAmounts(plan: InstallmentDraft[], totalCents: number) {
+  if (plan.length <= 1) return plan.map(() => totalCents);
+  const fixed = plan.reduce((a, p) => a + (p.manualCents ?? 0), 0);
+  const autoCount = plan.filter((p) => p.manualCents === null).length;
+  const split = autoCount ? splitInstallments(totalCents - fixed, autoCount) : [];
+  let k = 0;
+  return plan.map((p) => p.manualCents ?? split[k++]!);
+}
+
+/** Problema nos valores das parcelas (soma diferente do total, parcela zerada), ou null. */
+export function installmentAmountsError(plan: InstallmentDraft[], totalCents: number) {
+  if (plan.length <= 1 || totalCents <= 0) return null;
+  const amounts = installmentAmounts(plan, totalCents);
+  const brl = (c: number) => formatBRL(Math.abs(c));
+  const sum = amounts.reduce((a, c) => a + c, 0);
+  const typed = plan.reduce((a, p) => a + (p.manualCents ?? 0), 0);
+  if (plan.some((p) => p.manualCents !== null && p.manualCents <= 0)) return 'Toda parcela precisa de um valor maior que zero.';
+  if (sum !== totalCents) {
+    return `As parcelas somam ${brl(sum)}, mas a venda é de ${brl(totalCents)}: ${sum < totalCents ? `faltam ${brl(totalCents - sum)}` : `passou ${brl(sum - totalCents)}`}. Ajuste algum valor.`;
+  }
+  if (amounts.some((c) => c <= 0)) return `As parcelas digitadas já somam ${brl(typed)} e a venda é de ${brl(totalCents)}. Diminua algum valor.`;
+  return null;
+}
+
 /** Quanto de cada parcela já foi pago, quitando em ordem com o total recebido. */
 export function allocateInstallments(rows: { number: number; dueDate: string; amountCents: number }[], paidCents: number): SaleInstallment[] {
   let left = Math.max(0, paidCents);

@@ -7,7 +7,7 @@ import { addDays, todayBR } from '../api';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
 import { CustomerPicker } from '../customerPicker';
-import { InstallmentsField, installmentsError, installmentsInput, installmentsText } from '../installments';
+import { InstallmentsField, autoPlan, installmentsError, installmentsInput, installmentsText } from '../installments';
 import { Chips } from '../menu';
 import { OfferBadge, OfferInfo, OfferPrice, searchOffers, useOffers } from '../offers';
 
@@ -63,7 +63,7 @@ export function Pos() {
   const [method, setMethod] = useState<PaymentMethod>('pix');
   const [date, setDate] = useState(todayBR());
   // Fiado: a data de cada parcela (uma só = pagamento numa vez).
-  const [dueDates, setDueDates] = useState(() => [addDays(todayBR(), 30)]);
+  const [plan, setPlan] = useState(() => autoPlan([addDays(todayBR(), 30)]));
   const [newCustomer, setNewCustomer] = useState<{ name: string; phone: string } | null>(null);
   const [loose, setLoose] = useState<{ description: string; price: string } | null>(null);
   const [done, setDone] = useState<{ id: string; totalCents: number; receipt: string; phone: string | null; ordered: number; orderError: string | null } | null>(null);
@@ -174,8 +174,8 @@ export function Pos() {
             }),
             discountCents,
             paymentMethod: method,
-            dueDate: method === 'fiado' ? dueDates[0]! : null,
-            installments: method === 'fiado' ? installmentsInput(dueDates, total) : null,
+            dueDate: method === 'fiado' ? plan[0]!.dueDate : null,
+            installments: method === 'fiado' ? installmentsInput(plan, total) : null,
           })
         : null;
       let orderError: unknown = null;
@@ -202,7 +202,7 @@ export function Pos() {
         ...stockLines.map(line),
         discountCents ? `Desconto: −${formatBRL(discountCents)}` : null,
         sale ? `*Total: ${formatBRL(sale.totalCents)}*` : null,
-        sale ? `Pagamento: ${PAYMENT_LABEL[method]}${method === 'fiado' ? ` — ${installmentsText(dueDates, sale.totalCents)}` : ''}` : null,
+        sale ? `Pagamento: ${PAYMENT_LABEL[method]}${method === 'fiado' ? ` — ${installmentsText(plan, sale.totalCents)}` : ''}` : null,
         ordered.length ? `${sale ? '\n' : ''}*Encomenda (chega depois):*` : null,
         ...ordered.map(line),
         ordered.length ? `Total da encomenda: ${formatBRL(ordered.reduce((a, l) => a + l.qty * l.unitPriceCents, 0))} (paga na entrega)` : null,
@@ -585,7 +585,7 @@ export function Pos() {
             </div>
             )}
             {stockLines.length > 0 && method === 'fiado' && (
-              <InstallmentsField totalCents={total} dates={dueDates} onChange={setDueDates} minDate={date} hint={!customerId ? 'Escolha o cliente: fiado precisa de cliente.' : undefined} />
+              <InstallmentsField totalCents={total} plan={plan} onChange={setPlan} minDate={date} hint={!customerId ? 'Escolha o cliente: fiado precisa de cliente.' : undefined} />
             )}
 
             <div className="mt-2 grid gap-1 border-t border-line pt-3 text-sm">
@@ -616,7 +616,7 @@ export function Pos() {
               loading={finish.isPending}
               disabled={
                 !cart.length ||
-                (stockLines.length > 0 && method === 'fiado' && (!customerId || Boolean(installmentsError(dueDates)))) ||
+                (stockLines.length > 0 && method === 'fiado' && (!customerId || Boolean(installmentsError(plan, total)))) ||
                 (orderLines.length > 0 && !customerId)
               }
             >

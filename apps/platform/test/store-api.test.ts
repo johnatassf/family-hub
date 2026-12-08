@@ -251,6 +251,37 @@ describe('fiado (a receber)', () => {
     expect(s).toMatchObject({ status: 'paid', balanceCents: 0 });
     expect(s.installments.every((i: { status: string }) => i.status === 'paid')).toBe(true);
   });
+
+  it('fiado parcelado com valores diferentes: 100 + 100 + 150, e os valores mudam ao editar', async () => {
+    const plus = (d: number) => new Date(Date.parse(`${today}T12:00:00Z`) + d * 86400_000).toISOString().slice(0, 10);
+    const cust = (await post(lari, `${base()}/customers`, { name: 'Rose' })).id;
+    const body = (amounts: number[]) => ({
+      date: today,
+      customerId: cust,
+      items: [{ description: 'Cesta', qty: 1, unitPriceCents: 35000 }],
+      paymentMethod: 'fiado',
+      installments: amounts.map((amountCents, k) => ({ dueDate: plus(10 + 30 * k), amountCents })),
+    });
+    const saleOf = async (id: string) => (await json(await api(`${base()}/sales`, { session: lari }))).find((x: { id: string }) => x.id === id);
+
+    const sale = await post(lari, `${base()}/sales`, body([10000, 10000, 15000]));
+    await post(lari, `${base()}/sales/${sale.id}/payments`, { amountCents: 10000, method: 'pix' });
+    let s = await saleOf(sale.id);
+    expect(s.installments.map((i: { amountCents: number; status: string }) => [i.amountCents, i.status])).toEqual([
+      [10000, 'paid'],
+      [10000, 'open'],
+      [15000, 'open'],
+    ]);
+    expect(s.dueDate).toBe(plus(40));
+
+    // editar: a 2ª vira R$ 50 e a 3ª R$ 200; o que já foi pago continua
+    expect((await api(`${base()}/sales/${sale.id}`, { method: 'PUT', session: lari, body: body([10000, 5000, 20000]) })).status).toBe(200);
+    s = await saleOf(sale.id);
+    expect(s).toMatchObject({ paidCents: 10000, balanceCents: 25000 });
+    expect(s.installments.map((i: { amountCents: number }) => i.amountCents)).toEqual([10000, 5000, 20000]);
+    // soma diferente do total é recusada
+    expect((await api(`${base()}/sales/${sale.id}`, { method: 'PUT', session: lari, body: body([10000, 5000, 5000]) })).status).toBe(400);
+  });
 });
 
 describe('editar venda', () => {
