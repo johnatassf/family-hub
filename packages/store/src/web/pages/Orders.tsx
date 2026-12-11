@@ -2,12 +2,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Button, Card, ChevronDown, ChevronRight, Empty, FilterBar, Loading, Notice, PageHeader, Pill, Plus, SearchField, Select, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass, whatsappLink } from '@familia/ui';
+import { Button, Card, ChevronDown, ChevronRight, Empty, FilterBar, Loading, Notice, PageHeader, Pill, Plus, SearchField, Select, cx, errorMessage, formatDate, matchesSearch, tableClass, tdClass, thClass } from '@familia/ui';
 import { type BrandOrder, ORDER_STATUS_LABEL, type OrderItem, type OrderStatus, formatBRL } from '../../shared';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
 import { RowMenu, Tabs } from '../menu';
-import { DeliverModal, EditOrderModal, NewOrderModal, type OrderToEdit, PlaceOrderModal, ReceiveModal, arrivedMessage, useByCustomer } from '../orders';
+import { AccountSummaryModal } from '../account';
+import { DeliverModal, EditOrderModal, NewOrderModal, type OrderToEdit, PlaceOrderModal, ReceiveModal, useByCustomer } from '../orders';
 
 type Aba = 'clientes' | 'pedir' | 'marca' | 'entregar';
 const ABAS: Aba[] = ['clientes', 'pedir', 'marca', 'entregar'];
@@ -62,6 +63,8 @@ export function Orders() {
   const [receiving, setReceiving] = useState<BrandOrder | null>(null);
   // Editar pedido: guarda só de quem é; os itens vêm da lista atual (sem filtro), para nunca editar uma foto velha.
   const [editing, setEditing] = useState<Omit<OrderToEdit, 'items'> | null>(null);
+  // Resumo da conta para avisar a cliente no WhatsApp (#44).
+  const [summary, setSummary] = useState<{ id: string; name: string; phone: string | null } | null>(null);
   const [delivering, setDelivering] = useState<{
     customerId: string;
     name: string;
@@ -394,17 +397,18 @@ export function Orders() {
       ) : deliverGroups.length ? (
         <div className="grid gap-3 lg:grid-cols-2">
           {deliverGroups.map((g) => {
-            const wa = whatsappLink(g.phone, arrivedMessage(g.name, g.items));
             return (
               <section key={g.customerId!} className={BOX}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-bold text-ink">{g.name}</h2>
                   <div className="flex gap-2">
-                    {wa && (
-                      <a href={wa} target="_blank" rel="noreferrer" className="rounded-lg bg-positive/15 px-3 py-2 text-xs font-semibold text-success-ink">
-                        Avisar no WhatsApp
-                      </a>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSummary({ id: g.customerId!, name: g.name, phone: g.phone })}
+                      className="rounded-lg bg-positive/15 px-3 py-2 text-xs font-semibold text-success-ink"
+                    >
+                      Avisar no WhatsApp
+                    </button>
                     {canWrite && (
                       <Button
                         size="sm"
@@ -447,6 +451,14 @@ export function Orders() {
         />
       )}
       {receiving && <ReceiveModal order={receiving} onClose={() => setReceiving(null)} />}
+      {summary && (
+        <AccountSummaryModal
+          title={`Avisar ${summary.name.split(' ')[0]}`}
+          customer={summary}
+          intro={<p className="text-sm text-ink-2">O que chegou, o que ainda está na marca, o que faltou e o total da conta.</p>}
+          onClose={() => setSummary(null)}
+        />
+      )}
       {delivering && <DeliverModal customerId={delivering.customerId} customerName={delivering.name} phone={delivering.phone} items={delivering.items} onClose={() => setDelivering(null)} />}
     </>
   );

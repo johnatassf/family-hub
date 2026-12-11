@@ -105,6 +105,7 @@ export function storeApi(bid: string) {
     cancelSale: (id: string) => apiFetch(`${b}/sales/${enc(id)}/cancel`, { method: 'POST' }),
     payables: (status?: 'open' | 'paid') => apiFetch<Payable[]>(`${b}/payables${status ? `?status=${status}` : ''}`),
     createPayable: (p: PayableInput) => apiFetch<{ id: string }>(`${b}/payables`, { method: 'POST', body: p }),
+    createPayables: (items: PayableInput[]) => apiFetch<{ ids: string[] }>(`${b}/payables/batch`, { method: 'POST', body: { items } }),
     updatePayable: (id: string, p: Partial<PayableInput>) => apiFetch(`${b}/payables/${enc(id)}`, { method: 'PATCH', body: p }),
     deletePayable: (id: string) => apiFetch(`${b}/payables/${enc(id)}`, { method: 'DELETE' }),
     members: () => apiFetch<{ userId: string; name: string; email: string; role: BizRole }[]>(`${b}/members`),
@@ -124,7 +125,7 @@ export function storeApi(bid: string) {
       id: string,
       r: { date: string; arrived: { itemId: string; unitCostCents?: number | null; readAs?: string | null }[]; extras?: { description: string; code?: string | null; qty: number; unitCostCents?: number | null; unitPriceCents?: number | null }[] },
     ) => apiFetch<{ arrived: number; missing: number; createdProducts: number }>(`${b}/brand-orders/${enc(id)}/receive`, { method: 'POST', body: r }),
-    deliver: (d: { customerId: string; itemIds: string[]; paymentMethod: PaymentMethod; dueDate?: string | null; discountCents?: number }) =>
+    deliver: (d: { customerId: string; itemIds: string[]; paymentMethod: PaymentMethod; dueDate?: string | null; installments?: { dueDate: string; amountCents: number }[] | null; discountCents?: number }) =>
       apiFetch<{ id: string; totalCents: number }>(`${b}/deliveries`, { method: 'POST', body: d }),
     readReceipt: (f: { mediaType: string; data: string }) => apiFetch<ReceiptReading>(`${b}/ai/read`, { method: 'POST', body: f }),
     importProducts: (x: { brand?: string | null; addStock: boolean; items: ImportProductItem[] }) =>

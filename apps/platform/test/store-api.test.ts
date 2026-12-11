@@ -365,6 +365,25 @@ describe('boletos', () => {
     d = await json(await api(`${base()}/dashboard`, { session: lari }));
     expect(d.payable).toMatchObject({ openCents: 50000, sharedOpenCents: 0 });
   });
+
+  it('boleto parcelado (#42): todas as parcelas de uma vez; com uma inválida, nenhuma entra', async () => {
+    const count = async () => (await env.DB.prepare(`SELECT COUNT(*) AS n FROM biz_payables WHERE business_id = ?`).bind(bid).first<{ n: number }>())!.n;
+    const parcel = (dueDate: string, amountCents: number, k: number) => ({ supplier: 'Natura', dueDate, amountCents, notes: `parcela ${k}/3` });
+    const before = await count();
+    const bad = await api(`${base()}/payables/batch`, { method: 'POST', session: lari, body: { items: [parcel('2027-01-03', 72659, 1), parcel('2027-01-30', 0, 2)] } });
+    expect(bad.status).toBe(400);
+    expect(await count()).toBe(before);
+    const r = await post(lari, `${base()}/payables/batch`, {
+      items: [parcel('2027-01-03', 72660, 1), parcel('2027-01-30', 72658, 2), parcel('2027-02-26', 72658, 3)],
+    });
+    expect(r.ids).toHaveLength(3);
+    const rows = (await env.DB.prepare(`SELECT due_date, amount_cents FROM biz_payables WHERE business_id = ? AND notes LIKE 'parcela %' ORDER BY due_date`).bind(bid).all()).results;
+    expect(rows.map((x) => [x.due_date, x.amount_cents])).toEqual([
+      ['2027-01-03', 72660],
+      ['2027-01-30', 72658],
+      ['2027-02-26', 72658],
+    ]);
+  });
 });
 
 describe('importação via API', () => {

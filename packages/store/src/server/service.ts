@@ -389,7 +389,11 @@ export async function listCustomers(db: D1Database, biz: BizCtx, f: { from?: str
       )
       .bind(biz.businessId),
     db
-      .prepare(`SELECT customer_id, COUNT(*) AS n FROM biz_order_items WHERE business_id = ? AND customer_id IS NOT NULL AND status IN ('pending', 'ordered', 'arrived', 'unavailable') GROUP BY customer_id`)
+      .prepare(
+        `SELECT customer_id, COUNT(*) AS n, COUNT(CASE WHEN status = 'arrived' THEN 1 END) AS arrived,
+                COALESCE(SUM(CASE WHEN status IN ('pending', 'ordered', 'arrived') THEN qty * COALESCE(unit_price_cents, 0) END), 0) AS cents
+           FROM biz_order_items WHERE business_id = ? AND customer_id IS NOT NULL AND status IN ('pending', 'ordered', 'arrived', 'unavailable') GROUP BY customer_id`,
+      )
       .bind(biz.businessId),
     db
       .prepare(
@@ -401,12 +405,14 @@ export async function listCustomers(db: D1Database, biz: BizCtx, f: { from?: str
       )
       .bind(biz.businessId, f.from ?? '0000-00-00', f.to ?? '9999-12-31', f.brand ?? '', f.brand ?? ''),
   ]);
-  const openBy = new Map((orders!.results as { customer_id: string; n: number }[]).map((r) => [r.customer_id, r.n]));
+  const openBy = new Map((orders!.results as { customer_id: string; n: number; arrived: number; cents: number }[]).map((r) => [r.customer_id, r]));
   const periodBy = new Map((period!.results as { customer_id: string; cents: number | null; qty: number }[]).map((r) => [r.customer_id, r]));
   const withPeriod = Boolean(f.from || f.to || f.brand);
   return (base!.results as Customer[]).map((c) => ({
     ...c,
-    openOrders: openBy.get(c.id) ?? 0,
+    openOrders: openBy.get(c.id)?.n ?? 0,
+    arrivedOrders: openBy.get(c.id)?.arrived ?? 0,
+    openOrderCents: openBy.get(c.id)?.cents ?? 0,
     ...(withPeriod ? { periodSpentCents: periodBy.get(c.id)?.cents ?? 0, periodItems: periodBy.get(c.id)?.qty ?? 0 } : {}),
   }));
 }
@@ -877,19 +883,31 @@ export async function listPayables(db: D1Database, biz: BizCtx, status?: 'open' 
   return results.map((r) => ({ ...r, shared: Boolean(r.shared) }));
 }
 
-export async function createPayable(db: D1Database, biz: BizCtx, p: PayableInput) {
-  canWrite(biz);
-  const id = newId();
-  const now = nowIso();
+const insertPayable = (db: D1Database, biz: BizCtx, p: PayableInput, id: string, now: string) => {
   const paid = p.status === 'paid';
-  await db
+  return db
     .prepare(
       `INSERT INTO biz_payables (id, business_id, supplier, description, due_date, amount_cents, status, paid_cents, paid_date, shared, notes, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, biz.businessId, p.supplier, p.description ?? null, p.dueDate, p.amountCents, paid ? 'paid' : 'open', paid ? (p.paidCents ?? p.amountCents) : null, paid ? (p.paidDate ?? todayBR()) : null, p.shared ? 1 : 0, p.notes ?? null, now, now)
-    .run();
+    .bind(id, biz.businessId, p.supplier, p.description ?? null, p.dueDate, p.amountCents, paid ? 'paid' : 'open', paid ? (p.paidCents ?? p.amountCents) : null, paid ? (p.paidDate ?? todayBR()) : null, p.shared ? 1 : 0, p.notes ?? null, now, now);
+};
+
+export async function createPayable(db: D1Database, biz: BizCtx, p: PayableInput) {
+  canWrite(biz);
+  const id = newId();
+  await insertPayable(db, biz, p, id, nowIso()).run();
   return { id };
+}
+
+/** Boleto parcelado (#42): grava todas as parcelas de uma vez (ou nenhuma, se algo der errado). */
+export async function createPayables(db: D1Database, biz: BizCtx, list: PayableInput[]) {
+  canWrite(biz);
+  if (!list.length) fail(400, 'VALIDATION', 'Nenhum boleto para lançar.');
+  const now = nowIso();
+  const ids = list.map(() => newId());
+  await db.batch(list.map((p, k) => insertPayable(db, biz, p, ids[k]!, now)));
+  return { ids };
 }
 
 export async function updatePayable(db: D1Database, biz: BizCtx, id: string, p: Partial<PayableInput>) {

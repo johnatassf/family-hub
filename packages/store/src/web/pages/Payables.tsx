@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   Button,
@@ -29,44 +29,48 @@ import {
   thClass,
   useSort,
 } from '@familia/ui';
-import { type Payable, formatBRL } from '../../shared';
+import { type Payable, formatBRL, scheduleDates } from '../../shared';
 import { useBrands } from '../brands';
 import { addDays, todayBR } from '../api';
 import { BrandDot } from '../brands';
 import { useBiz } from '../context';
 import { DueTag } from '../due';
 import { Chips, type MenuAction, RowMenu } from '../menu';
+import { InstallmentsField, autoPlan, installmentsError, installmentsInput, useBillEvery } from '../installments';
 import { Modal } from '../modal';
 
 function NewPayable({ onDone }: { onDone: () => void }) {
-  const { api, key } = useBiz();
+  const { api, key, business } = useBiz();
   const qc = useQueryClient();
   const formId = useId();
   const brands = useBrands();
   const [supplier, setSupplier] = useState(brands.active[0]?.name ?? 'Outra');
   const [other, setOther] = useState('');
-  const [dueDate, setDueDate] = useState(todayBR());
   const [amount, setAmount] = useState('');
-  const [installments, setInstallments] = useState('1');
   const [shared, setShared] = useState(false);
   const [notes, setNotes] = useState('');
+  const name = supplier === 'Outra' ? other.trim() || 'Outro fornecedor' : supplier;
+  // Parcelas (#42): o intervalo é lembrado por fornecedor (Natura: a cada 27 dias).
+  const [every, setEvery] = useBillEvery(business.id, name);
+  const [plan, setPlan] = useState(() => autoPlan([todayBR()]));
+  // Outro fornecedor, outro intervalo: as datas seguem o intervalo dele (os valores ficam).
+  useEffect(() => {
+    setPlan((p) => (p[0]?.dueDate ? scheduleDates(p[0].dueDate, p.length, every).map((dueDate, k) => ({ ...p[k]!, dueDate })) : p));
+  }, [every]);
+  const total = parseBRL(amount) ?? 0;
+  const planError = total > 0 ? installmentsError(plan, total) : null;
   const save = useMutation({
-    mutationFn: async () => {
-      const total = parseBRL(amount) ?? 0;
-      const n = Math.max(1, Math.min(12, Number(installments) || 1));
-      // Pedido parcelado em boletos: um boleto por mês, mesmo dia.
-      const each = Math.floor(total / n);
-      for (let i = 0; i < n; i++) {
-        const due = new Date(`${dueDate}T12:00:00Z`);
-        due.setUTCMonth(due.getUTCMonth() + i);
-        await api.createPayable({
-          supplier: supplier === 'Outra' ? other.trim() || 'Outro fornecedor' : supplier,
-          dueDate: due.toISOString().slice(0, 10),
-          amountCents: i === 0 ? total - each * (n - 1) : each,
+    mutationFn: () => {
+      const n = plan.length;
+      return api.createPayables(
+        installmentsInput(plan, total).map((p, i) => ({
+          supplier: name,
+          dueDate: p.dueDate,
+          amountCents: p.amountCents,
           shared,
           notes: [notes.trim(), n > 1 ? `parcela ${i + 1}/${n}` : ''].filter(Boolean).join(' · ') || null,
-        });
-      }
+        })),
+      );
     },
     onSuccess: () => (qc.invalidateQueries({ queryKey: key }), onDone()),
   });
@@ -79,8 +83,8 @@ function NewPayable({ onDone }: { onDone: () => void }) {
           <Button type="button" variant="outline" onClick={onDone}>
             Cancelar
           </Button>
-          <Button type="submit" form={formId} loading={save.isPending}>
-            Salvar
+          <Button type="submit" form={formId} loading={save.isPending} disabled={!total || Boolean(planError)}>
+            {plan.length > 1 ? `Salvar ${plan.length} boletos` : 'Salvar'}
           </Button>
         </>
       }
@@ -90,11 +94,15 @@ function NewPayable({ onDone }: { onDone: () => void }) {
         className="grid gap-3 sm:grid-cols-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (parseBRL(amount)) save.mutate();
+          if (total && !planError) save.mutate();
         }}
       >
         <Field label="Fornecedor">
-          <Select className="w-full" value={supplier} onChange={(e) => setSupplier(e.target.value)}>
+          <Select
+            className="w-full"
+            value={supplier}
+            onChange={(e) => setSupplier(e.target.value)}
+          >
             {[...brands.active.map((b) => b.name).filter((b) => b !== 'Própria'), 'Outra'].map((b) => (
               <option key={b}>{b}</option>
             ))}
@@ -110,15 +118,21 @@ function NewPayable({ onDone }: { onDone: () => void }) {
         <Field label="Valor total">
           <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0,00" required />
         </Field>
-        <Field label="1º vencimento">
-          <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} required />
-        </Field>
-        <Field label="Em quantos boletos" hint="Um por mês.">
-          <Input type="number" min={1} max={12} value={installments} onChange={(e) => setInstallments(e.target.value)} />
-        </Field>
         <Field label="Observações">
           <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="ex.: pedido ciclo 15" maxLength={200} />
         </Field>
+        <div className="sm:col-span-2">
+          <InstallmentsField
+            totalCents={total}
+            plan={plan}
+            onChange={setPlan}
+            every={every}
+            onEveryChange={setEvery}
+            countLabel="Em quantos boletos"
+            firstLabel="1º vencimento"
+          />
+          {plan.length > 1 && <p className="mt-1.5 text-xs text-muted">Confira as datas com o boleto da marca antes de salvar.</p>}
+        </div>
         <label className="flex min-h-11 items-center gap-2 text-sm text-ink-2 sm:col-span-2">
           <input type="checkbox" className="size-4" checked={shared} onChange={(e) => setShared(e.target.checked)} /> Boleto compartilhado (dividido com outra pessoa)
         </label>

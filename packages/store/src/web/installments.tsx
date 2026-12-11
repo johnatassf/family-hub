@@ -1,20 +1,22 @@
-// Fiado parcelado (#28): em quantas vezes, a data e o valor de cada parcela. As datas seguem o mesmo dia de
-// cada mês e o total sai dividido igual; dá para trocar à mão a data e o valor de qualquer parcela. Ao sair do
-// campo de valor, o que falta é dividido entre as parcelas que não foram mexidas.
+// Parcelas do fiado (#28, #41) e dos boletos (#42): em quantas vezes, a data e o valor de cada parcela. As datas
+// seguem o mesmo dia de cada mês (ou a cada N dias, nos boletos) e o total sai dividido igual; dá para trocar à mão
+// a data e o valor de qualquer parcela. Ao sair do campo de valor, o que falta é dividido entre as que não foram mexidas.
 import { useState } from 'react';
 import { Field, Input, Select, centsToInput, cx, formatDate, parseBRL } from '@familia/ui';
 import {
+  type Every,
   type InstallmentDraft,
   MAX_INSTALLMENTS,
   type Sale,
   type SaleInstallment,
   allocateInstallments,
+  defaultBillEvery,
   formatBRL,
   installmentAmounts,
   installmentAmountsError,
-  monthlyDates,
   pendingParts,
   sameDayMonthsLater,
+  scheduleDates,
   splitInstallments,
 } from '../shared';
 
@@ -57,6 +59,56 @@ export function initialPlan(installments: SaleInstallment[] | undefined, dueDate
   return installments.map((i, k) => ({ dueDate: i.dueDate, manualCents: custom && k < installments.length - 1 ? i.amountCents : null }));
 }
 
+const EVERY_PRESETS = [27, 28, 30] as const;
+
+/** "A cada": 27, 28 ou 30 dias, 1 mês (mesmo dia) ou outro número de dias. */
+function EveryField({ every, onChange, disabled }: { every: Every; onChange: (e: Every) => void; disabled?: boolean }) {
+  const preset = every === 'month' ? 'month' : (EVERY_PRESETS as readonly number[]).includes(every) ? String(every) : 'custom';
+  const [custom, setCustom] = useState(preset === 'custom');
+  const value = custom ? 'custom' : preset;
+  return (
+    <div className="col-span-2 sm:col-span-1">
+      <Field label="A cada">
+      <div className="flex gap-2">
+        <Select
+          className="w-full"
+          value={value}
+          disabled={disabled}
+          onChange={(e) => {
+            const v = e.target.value;
+            setCustom(v === 'custom');
+            if (v === 'month') onChange('month');
+            else if (v !== 'custom') onChange(Number(v));
+          }}
+        >
+          {EVERY_PRESETS.map((d) => (
+            <option key={d} value={d}>
+              {d} dias
+            </option>
+          ))}
+          <option value="month">1 mês (mesmo dia)</option>
+          <option value="custom">Outro…</option>
+        </Select>
+        {value === 'custom' && (
+          <Input
+            className="w-20"
+            type="number"
+            min={1}
+            max={120}
+            aria-label="A cada quantos dias"
+            value={every === 'month' ? '' : every}
+            onChange={(e) => {
+              const n = Math.round(Number(e.target.value));
+              if (n >= 1 && n <= 120) onChange(n);
+            }}
+          />
+        )}
+      </div>
+      </Field>
+    </div>
+  );
+}
+
 /** Valor da parcela: mostra o calculado; ao sair do campo, grava o que foi digitado (vazio volta a ser automático). */
 function AmountInput({ cents, manual, label, invalid, onCommit }: { cents: number; manual: boolean; label: string; invalid?: boolean; onCommit: (cents: number | null) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -90,6 +142,10 @@ export function InstallmentsField({
   minDate,
   hint,
   paidCents,
+  every = 'month',
+  onEveryChange,
+  countLabel = 'Parcelas',
+  firstLabel = '1º pagamento',
 }: {
   totalCents: number;
   plan: InstallmentDraft[];
@@ -98,23 +154,33 @@ export function InstallmentsField({
   hint?: string;
   /** Ao editar: o que a cliente já pagou, para marcar as parcelas quitadas (os pagamentos quitam em ordem). */
   paidCents?: number;
+  /** Intervalo entre as parcelas. Com `onEveryChange`, a tela mostra o campo "A cada" (boletos, #42). */
+  every?: Every;
+  onEveryChange?: (every: Every) => void;
+  countLabel?: string;
+  firstLabel?: string;
 }) {
   const count = plan.length;
   const amounts = installmentAmounts(plan, totalCents);
   const paid = allocateInstallments(plan.map((p, k) => ({ number: k + 1, dueDate: p.dueDate, amountCents: amounts[k]! })), paidCents ?? 0);
   const first = plan[0]?.dueDate ?? '';
   const anyManual = plan.some((p) => p.manualCents !== null);
-  // Mudar o número de parcelas divide igual de novo. As novas caem no mesmo dia da 1ª, nos meses seguintes; menos tira as últimas.
+  // Mudar o número de parcelas divide igual de novo. As novas seguem o intervalo a partir da 1ª; menos tira as últimas.
   const setCount = (n: number) => {
     const dates = plan.map((p) => p.dueDate);
-    onChange(autoPlan(n > count ? [...dates, ...Array.from({ length: n - count }, (_, k) => sameDayMonthsLater(first, count + k))] : dates.slice(0, n)));
+    onChange(autoPlan(n > count ? [...dates, ...scheduleDates(first, n, every).slice(count)] : dates.slice(0, n)));
+  };
+  // Trocar o intervalo refaz as datas a partir da 1ª; os valores ficam.
+  const setEvery = (e: Every) => {
+    onEveryChange?.(e);
+    if (first) onChange(scheduleDates(first, count, e).map((dueDate, k) => ({ ...plan[k]!, dueDate })));
   };
   const patch = (k: number, p: Partial<InstallmentDraft>) => onChange(plan.map((x, i) => (i === k ? { ...x, ...p } : x)));
   const error = installmentsError(plan, totalCents);
   return (
     <div className="grid gap-3 rounded-xl bg-card-2 p-3">
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Parcelas">
+      <div className={cx('grid grid-cols-2 gap-3', onEveryChange && 'sm:grid-cols-3')}>
+        <Field label={countLabel}>
           <Select className="w-full" value={count} onChange={(e) => setCount(Number(e.target.value))}>
             {Array.from({ length: MAX_INSTALLMENTS }, (_, k) => k + 1).map((n) => (
               <option key={n} value={n}>
@@ -123,15 +189,16 @@ export function InstallmentsField({
             ))}
           </Select>
         </Field>
-        <Field label={count > 1 ? '1º pagamento' : 'Combinado para'} hint={hint}>
-          {/* Trocar a 1ª data refaz as outras no mesmo dia de cada mês; os valores ficam. */}
+        <Field label={count > 1 || onEveryChange ? firstLabel : 'Combinado para'} hint={hint}>
+          {/* Trocar a 1ª data refaz as outras pelo intervalo; os valores ficam. */}
           <Input
             type="date"
             value={first}
             min={minDate}
-            onChange={(e) => e.target.value && onChange(monthlyDates(e.target.value, count).map((dueDate, k) => ({ ...plan[k]!, dueDate })))}
+            onChange={(e) => e.target.value && onChange(scheduleDates(e.target.value, count, every).map((dueDate, k) => ({ ...plan[k]!, dueDate })))}
           />
         </Field>
+        {onEveryChange && <EveryField every={every} onChange={setEvery} disabled={count < 2} />}
       </div>
       {count > 1 && (
         <>
@@ -166,7 +233,8 @@ export function InstallmentsField({
             ))}
           </ol>
           <p className="text-xs text-muted">
-            Dá para trocar a data e o valor de qualquer parcela. Mudou um valor, o que falta é dividido entre as outras.
+            {every === 'month' ? 'As parcelas caem no mesmo dia de cada mês.' : `As parcelas vencem a cada ${every} dias.`} Dá para trocar a data e o valor de
+            qualquer uma; mudou um valor, o que falta é dividido entre as outras.
             {anyManual && (
               <>
                 {' '}
@@ -249,4 +317,31 @@ export function Forecast({ sales, today }: { sales: Pick<Sale, 'installments' | 
       </ul>
     </section>
   );
+}
+
+/** Intervalo do boleto de cada fornecedor, lembrado no aparelho (#42): a próxima Natura já vem com o que ela usou. */
+export function useBillEvery(businessId: string, supplier: string): [Every, (e: Every) => void] {
+  const storageKey = `familia:boleto-a-cada:${businessId}:${supplier.trim().toLowerCase()}`;
+  const read = (): Every => {
+    try {
+      const v = localStorage.getItem(storageKey);
+      if (v === 'month') return 'month';
+      const n = Number(v);
+      if (v && n >= 1 && n <= 120) return n;
+    } catch {
+      // sem localStorage (modo privado): usa o padrão
+    }
+    return defaultBillEvery(supplier);
+  };
+  const [state, setState] = useState<{ key: string; every: Every }>(() => ({ key: storageKey, every: read() }));
+  const every = state.key === storageKey ? state.every : read();
+  const set = (e: Every) => {
+    setState({ key: storageKey, every: e });
+    try {
+      localStorage.setItem(storageKey, String(e));
+    } catch {
+      // sem localStorage: vale só nesta tela
+    }
+  };
+  return [every, set];
 }

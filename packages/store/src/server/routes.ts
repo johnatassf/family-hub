@@ -46,6 +46,13 @@ const customerSchema = z
   })
   .strict();
 
+/** Fiado parcelado: data e valor de cada parcela (a soma é conferida no serviço). */
+const installmentsSchema = z
+  .array(z.object({ dueDate: day, amountCents: money.min(1) }).strict())
+  .max(MAX_INSTALLMENTS)
+  .nullable()
+  .optional();
+
 const saleSchema = z
   .object({
     date: day,
@@ -70,11 +77,7 @@ const saleSchema = z
     discountCents: money.optional(),
     paymentMethod: z.enum(PAYMENT_METHODS),
     dueDate: day.nullable().optional(),
-    installments: z
-      .array(z.object({ dueDate: day, amountCents: money.min(1) }).strict())
-      .max(MAX_INSTALLMENTS)
-      .nullable()
-      .optional(),
+    installments: installmentsSchema,
     notes: text(500).nullable().optional(),
   })
   .strict();
@@ -190,6 +193,10 @@ export function storeRoutes() {
     return c.json(await svc.listPayables(c.env.DB, c.var.biz, s.success ? s.data : undefined));
   });
   b.post('/payables', async (c) => c.json(await svc.createPayable(c.env.DB, c.var.biz, await parseJson(c.req.raw, payableSchema)), 201));
+  b.post('/payables/batch', async (c) => {
+    const body = await parseJson(c.req.raw, z.object({ items: z.array(payableSchema).min(1).max(24) }).strict());
+    return c.json(await svc.createPayables(c.env.DB, c.var.biz, body.items), 201);
+  });
   b.patch('/payables/:id', async (c) => {
     await svc.updatePayable(c.env.DB, c.var.biz, c.req.param('id'), await parseJson(c.req.raw, payableSchema.partial()));
     return c.json({ ok: true });
@@ -388,6 +395,7 @@ function registerOrderRoutes(b: Hono<StoreEnv>) {
           itemIds: z.array(id).min(1).max(100),
           paymentMethod: z.enum(PAYMENT_METHODS),
           dueDate: day.nullable().optional(),
+          installments: installmentsSchema,
           discountCents: money.optional(),
           date: day.optional(),
         })

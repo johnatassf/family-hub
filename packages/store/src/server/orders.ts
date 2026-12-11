@@ -347,8 +347,8 @@ export async function receiveBrandOrder(
   for (const it of items) {
     const a = arrived.get(it.id);
     if (!a) {
-      // Não veio: continua pedido para a próxima vez.
-      stmts.push(db.prepare(`UPDATE biz_order_items SET status = 'pending', brand_order_id = NULL, updated_at = ? WHERE id = ?`).bind(now, it.id));
+      // Não veio: fica "em falta" (aparece para a cliente e no resumo da conta) e pode ser pedido de novo.
+      stmts.push(db.prepare(`UPDATE biz_order_items SET status = 'unavailable', brand_order_id = NULL, updated_at = ? WHERE id = ?`).bind(now, it.id));
       continue;
     }
     const cost = a.unitCostCents ?? it.unit_cost_cents;
@@ -380,13 +380,22 @@ export async function receiveBrandOrder(
 // ---------- Entrega ----------
 
 /**
- * Entrega à cliente o que chegou: vira uma venda (com a forma de pagamento, fiado com data combinada) e os itens
+ * Entrega à cliente o que chegou: vira uma venda (com a forma de pagamento; fiado com data combinada ou parcelado) e os itens
  * ficam "entregue". O estoque baixa pela própria venda.
  */
 export async function deliverItems(
   db: D1Database,
   biz: BizCtx,
-  input: { customerId: string; itemIds: string[]; paymentMethod: PaymentMethod; dueDate?: string | null; discountCents?: number; date?: string },
+  input: {
+    customerId: string;
+    itemIds: string[];
+    paymentMethod: PaymentMethod;
+    dueDate?: string | null;
+    /** Fiado parcelado (#45): data e valor de cada parcela, como na venda. */
+    installments?: { dueDate: string; amountCents: number }[] | null;
+    discountCents?: number;
+    date?: string;
+  },
 ) {
   canWrite(biz);
   const ids = [...new Set(input.itemIds)];
@@ -405,6 +414,7 @@ export async function deliverItems(
     discountCents: input.discountCents ?? 0,
     paymentMethod: input.paymentMethod,
     dueDate: input.dueDate ?? null,
+    installments: input.installments ?? null,
     notes: 'Entrega de encomenda',
   });
   const now = nowIso();

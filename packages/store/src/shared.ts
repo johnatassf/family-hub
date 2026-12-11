@@ -69,8 +69,12 @@ export interface Customer {
   totalSpentCents: number;
   lastPurchase: string | null;
   openSales: number;
-  /** Encomendas em andamento (a pedir, na marca, chegou). */
+  /** Encomendas em andamento (a pedir, na marca, chegou, em falta). */
   openOrders?: number;
+  /** Itens que chegaram e esperam a entrega. */
+  arrivedOrders?: number;
+  /** Quanto as encomendas em andamento vão cobrar na entrega (a pedir, na marca e chegou; itens sem preço contam zero). */
+  openOrderCents?: number;
   /** Com período (mês/ciclo) e marca escolhidos: quanto comprou e quantas unidades. */
   periodSpentCents?: number;
   periodItems?: number;
@@ -142,6 +146,19 @@ export function sameDayMonthsLater(isoDay: string, k: number) {
 /** Uma data por mês, sempre no dia da primeira. */
 export const monthlyDates = (first: string, count: number) => Array.from({ length: count }, (_, k) => sameDayMonthsLater(first, k));
 
+/** Intervalo entre as parcelas: um número de dias (a Natura cobra a cada 27) ou 'month' (mesmo dia de cada mês). */
+export type Every = number | 'month';
+
+/** `count` datas a partir da primeira, a cada `every` (#42). */
+export function scheduleDates(first: string, count: number, every: Every = 'month') {
+  if (every === 'month') return monthlyDates(first, count);
+  const t = Date.parse(`${first}T12:00:00Z`);
+  return Array.from({ length: count }, (_, k) => new Date(t + k * every * 86_400_000).toISOString().slice(0, 10));
+}
+
+/** Intervalo que a tela começa sugerindo para o boleto de cada fornecedor. */
+export const defaultBillEvery = (supplier: string): Every => (supplier.trim().toLowerCase() === 'natura' ? 27 : 'month');
+
 /** Divide o total em parcelas iguais; os centavos que sobram vão na 1ª. */
 export function splitInstallments(totalCents: number, count: number) {
   const n = Math.max(1, Math.floor(count));
@@ -201,6 +218,100 @@ export function pendingParts(s: Pick<Sale, 'installments' | 'dueDate' | 'balance
   if (s.balanceCents <= 0) return [];
   if (!s.installments.length) return [{ dueDate: s.dueDate, amountCents: s.balanceCents }];
   return s.installments.filter((i) => i.status !== 'paid').map((i) => ({ dueDate: i.dueDate, amountCents: i.amountCents - i.paidCents }));
+}
+
+// ---------- Conta da cliente (#43) e resumo no WhatsApp (#44) ----------
+
+/** Encomendas de um grupo (chegou, na marca, a pedir, em falta) e quanto valem. */
+export interface AccountGroup {
+  items: OrderItem[];
+  cents: number;
+  /** Itens ainda sem preço (não entram no valor). */
+  noPrice: number;
+}
+
+/** Tudo o que a cliente tem com a loja: encomendas por situação e o fiado das compras já entregues. */
+export interface CustomerAccount {
+  arrived: AccountGroup;
+  ordered: AccountGroup;
+  toOrder: AccountGroup;
+  missing: AccountGroup;
+  /** Fiado em aberto das compras já entregues. */
+  owedCents: number;
+  /** Parte do fiado que já venceu. */
+  overdueCents: number;
+  /** A próxima data de pagamento (hoje ou depois; o que venceu fica em `overdueCents`) e quanto vence nela. */
+  nextDue: { dueDate: string; amountCents: number } | null;
+  /** O que as encomendas vão cobrar na entrega (chegou + na marca + a pedir; em falta não conta). */
+  onDeliveryCents: number;
+  /** Deve agora + o que vai cobrar na entrega. */
+  totalCents: number;
+  /** Compras em aberto (fiado), da mais antiga para a mais nova. */
+  openSales: Sale[];
+}
+
+const groupOf = (items: OrderItem[]): AccountGroup => ({
+  items,
+  cents: items.reduce((a, i) => a + i.qty * (i.unitPriceCents ?? 0), 0),
+  noPrice: items.filter((i) => i.unitPriceCents === null).length,
+});
+
+export function customerAccount(orders: OrderItem[], sales: Sale[], today: string): CustomerAccount {
+  const by = (s: OrderStatus) => groupOf(orders.filter((i) => i.status === s));
+  const arrived = by('arrived');
+  const ordered = by('ordered');
+  const toOrder = by('pending');
+  const missing = by('unavailable');
+  const openSales = sales.filter((s) => s.status !== 'canceled' && s.balanceCents > 0).sort((a, b) => a.date.localeCompare(b.date));
+  const parts = openSales.flatMap((s) => pendingParts(s));
+  const owedCents = openSales.reduce((a, s) => a + s.balanceCents, 0);
+  const overdueCents = parts.filter((p) => p.dueDate && p.dueDate < today).reduce((a, p) => a + p.amountCents, 0);
+  const next = parts.filter((p) => p.dueDate && p.dueDate >= today).sort((a, b) => a.dueDate!.localeCompare(b.dueDate!))[0];
+  const nextDue = next ? { dueDate: next.dueDate!, amountCents: parts.filter((p) => p.dueDate === next.dueDate).reduce((a, p) => a + p.amountCents, 0) } : null;
+  const onDeliveryCents = arrived.cents + ordered.cents + toOrder.cents;
+  return { arrived, ordered, toOrder, missing, owedCents, overdueCents, nextDue, onDeliveryCents, totalCents: owedCents + onDeliveryCents, openSales };
+}
+
+const ddmm = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+const itemLine = (i: { qty: number; description: string; unitPriceCents?: number | null; totalCents?: number }) => {
+  const cents = i.totalCents ?? (i.unitPriceCents != null ? i.qty * i.unitPriceCents : null);
+  return `• ${i.qty}x ${i.description}${cents != null ? ` — ${formatBRL(cents)}` : ''}`;
+};
+
+/**
+ * Resumo da conta para mandar no WhatsApp: o que chegou (ou foi entregue agora), o que está na marca, o que
+ * ficou em falta e o total da conta. Só aparecem os grupos que têm itens.
+ */
+export function accountMessage(input: {
+  name: string;
+  businessName: string;
+  account: CustomerAccount;
+  today: string;
+  /** Recibo da entrega feita agora: os itens entregues, o total e a forma de pagamento. */
+  delivered?: { items: { qty: number; description: string; totalCents: number }[]; totalCents: number; payment: string };
+}) {
+  const { account: a, delivered } = input;
+  const first = input.name.trim().split(/\s+/)[0] || input.name;
+  const lines: string[] = [`Oi, ${first}! Segue o resumo da sua conta na *${input.businessName}* 🎁`];
+  const block = (title: string, items: string[]) => items.length && lines.push('', title, ...items);
+  if (delivered) {
+    block(`✅ *Entregue hoje (${ddmm(input.today)})*`, delivered.items.map(itemLine));
+    lines.push(`Total desta entrega: ${formatBRL(delivered.totalCents)}`, `Pagamento: ${delivered.payment}`);
+  }
+  block('📦 *Chegou, pronto para entregar*', a.arrived.items.map(itemLine));
+  block('⏳ *Aguardando a marca*', a.ordered.items.map(itemLine));
+  block('📝 *Ainda vou pedir*', a.toOrder.items.map(itemLine));
+  block('❌ *Ficou em falta* (a marca não enviou)', a.missing.items.map((i) => `• ${i.qty}x ${i.description}`));
+  lines.push('');
+  if (a.owedCents > 0) {
+    const next = a.nextDue ? ` · próximo pagamento ${formatBRL(a.nextDue.amountCents)} em ${ddmm(a.nextDue.dueDate)}` : '';
+    lines.push(`Em aberto${delivered ? ' (já com esta entrega)' : ''}: ${formatBRL(a.owedCents)}${next}`);
+    if (a.overdueCents > 0) lines.push(`Vencido: ${formatBRL(a.overdueCents)}`);
+  }
+  if (a.onDeliveryCents > 0) lines.push(`A pagar na entrega das encomendas: ${formatBRL(a.onDeliveryCents)}`);
+  lines.push(a.totalCents > 0 ? `*Total da sua conta: ${formatBRL(a.totalCents)}*` : delivered && a.owedCents === 0 ? '*Tudo pago, obrigada!* 💕' : '*Nada em aberto* 💕');
+  lines.push('', 'Qualquer dúvida é só me chamar! 💕');
+  return lines.join('\n');
 }
 
 export interface Payable {

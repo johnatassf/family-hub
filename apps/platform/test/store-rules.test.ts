@@ -23,9 +23,14 @@ import {
   splitInstallments,
   installmentAmounts,
   installmentAmountsError,
+  customerAccount,
+  accountMessage,
+  scheduleDates,
+  defaultBillEvery,
   fullCatalogName,
   isGenericName,
 } from '@familia/store/shared';
+import type { OrderItem, Sale } from '@familia/store/shared';
 
 describe('marcas', () => {
   it('acha a marca pelas palavras cadastradas antes da lista fixa', () => {
@@ -199,5 +204,97 @@ describe('nome da revista (#29)', () => {
     expect(fullCatalogName('Kaiak Colônia', 'Kaiak')).toBe('Kaiak Colônia');
     expect(fullCatalogName('Refil', null)).toBe('Refil');
     expect(fullCatalogName('Refil', 'Kit')).toBe('Refil');
+  });
+});
+
+describe('conta da cliente e resumo no WhatsApp (#43, #44)', () => {
+  const item = (description: string, status: OrderItem['status'], unitPriceCents: number | null, qty = 1): OrderItem => ({
+    id: description,
+    customerId: 'c1',
+    customerName: 'Ana Souza',
+    customerPhone: null,
+    productId: null,
+    brand: 'Natura',
+    code: null,
+    description,
+    qty,
+    unitPriceCents,
+    unitCostCents: null,
+    cycle: null,
+    status,
+    brandOrderId: null,
+    saleId: null,
+    notes: null,
+    createdAt: '2026-12-01T10:00:00Z',
+  });
+  const sale = (over: Partial<Sale>): Sale => ({ status: 'open', balanceCents: 0, installments: [], dueDate: null, date: '2026-12-01', ...over }) as Sale;
+  const orders = [
+    item('Kaiak', 'arrived', 12490, 2),
+    item('Tododia', 'arrived', 5990),
+    item('Essencial', 'ordered', 19990),
+    item('Batom Una', 'unavailable', 3990),
+    item('Ekos', 'pending', null),
+    item('Velho', 'delivered', 1000),
+  ];
+  const sales = [
+    sale({ balanceCents: 10000, installments: [
+      { number: 1, dueDate: '2026-12-05', amountCents: 5000, paidCents: 0, status: 'open' },
+      { number: 2, dueDate: '2027-01-05', amountCents: 5000, paidCents: 0, status: 'open' },
+    ] }),
+    sale({ status: 'canceled', balanceCents: 9999 }),
+    sale({ status: 'paid', balanceCents: 0 }),
+  ];
+
+  it('separa as encomendas por situação e soma deve + o que cobra na entrega', () => {
+    const a = customerAccount(orders, sales, '2026-12-11');
+    expect([a.arrived.items.length, a.ordered.items.length, a.toOrder.items.length, a.missing.items.length]).toEqual([2, 1, 1, 1]);
+    expect(a.arrived.cents).toBe(2 * 12490 + 5990);
+    expect(a.toOrder).toMatchObject({ cents: 0, noPrice: 1 });
+    // em falta não cobra; entregue não aparece
+    expect(a.onDeliveryCents).toBe(2 * 12490 + 5990 + 19990);
+    expect(a.owedCents).toBe(10000);
+    expect(a.overdueCents).toBe(5000);
+    expect(a.nextDue).toEqual({ dueDate: '2027-01-05', amountCents: 5000 }); // a vencida fica em overdueCents
+    expect(a.totalCents).toBe(10000 + a.onDeliveryCents);
+  });
+
+  it('a mensagem traz cada grupo, o que faltou e o total da conta', () => {
+    const a = customerAccount(orders, sales, '2026-12-11');
+    const msg = accountMessage({ name: 'Ana Souza', businessName: 'Lari Presentes', account: a, today: '2026-12-11' });
+    expect(msg).toContain('Oi, Ana!');
+    expect(msg).toMatch(/Chegou, pronto para entregar\*\n• 2x Kaiak — R\$\s249,80\n• 1x Tododia — R\$\s59,90/);
+    expect(msg).toMatch(/Aguardando a marca\*\n• 1x Essencial — R\$\s199,90/);
+    expect(msg).toMatch(/Ficou em falta\* \(a marca não enviou\)\n• 1x Batom Una/);
+    expect(msg).toContain('• 1x Ekos\n'); // sem preço: sem valor
+    expect(msg).toMatch(/Em aberto: R\$\s100,00 · próximo pagamento R\$\s50,00 em 05\/01/);
+    expect(msg).toMatch(/Vencido: R\$\s50,00/);
+    expect(msg).toMatch(/\*Total da sua conta: R\$\s/);
+    expect(msg).not.toContain('Velho');
+  });
+
+  it('logo depois da entrega: o que foi entregue vem primeiro; sem nada em aberto, agradece', () => {
+    const a = customerAccount([], [], '2026-12-11');
+    const msg = accountMessage({
+      name: 'Bia',
+      businessName: 'Lari Presentes',
+      account: a,
+      today: '2026-12-11',
+      delivered: { items: [{ qty: 1, description: 'Kaiak', totalCents: 12490 }], totalCents: 12490, payment: 'Pix' },
+    });
+    expect(msg).toMatch(/Entregue hoje \(11\/12\)\*\n• 1x Kaiak — R\$\s124,90\nTotal desta entrega: R\$\s124,90\nPagamento: Pix/);
+    expect(msg).toContain('*Tudo pago, obrigada!*');
+    expect(msg).not.toContain('Ficou em falta');
+  });
+});
+
+describe('boletos a cada N dias (#42)', () => {
+  it('Natura: 5 boletos a cada 27 dias a partir de 03/01/2027, como no site da marca', () => {
+    expect(scheduleDates('2027-01-03', 5, 27)).toEqual(['2027-01-03', '2027-01-30', '2027-02-26', '2027-03-25', '2027-04-21']);
+  });
+  it('1 mês mantém o mesmo dia; o padrão é 27 dias só para a Natura', () => {
+    expect(scheduleDates('2027-01-31', 3, 'month')).toEqual(['2027-01-31', '2027-02-28', '2027-03-31']);
+    expect(scheduleDates('2027-01-03', 1, 27)).toEqual(['2027-01-03']);
+    expect(defaultBillEvery('Natura')).toBe(27);
+    expect(defaultBillEvery('O Boticário')).toBe('month');
   });
 });

@@ -2,7 +2,7 @@
 // Ficam fora da página de Pedidos porque a ficha do cliente e o ➕ também abrem.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
-import { ApiError, Button, Field, Input, Notice, Pill, Select, centsToInput, cx, errorMessage, formatDate, parseBRL, whatsappLink } from '@familia/ui';
+import { ApiError, Button, Field, Input, Notice, Pill, Select, centsToInput, cx, errorMessage, parseBRL } from '@familia/ui';
 import {
   type BrandOrder,
   type CatalogOffer,
@@ -23,7 +23,9 @@ import { addDays, fileForAi, todayBR } from './api';
 import { BrandDot, brandOptions, useBrands } from './brands';
 import { useBiz } from './context';
 import { Chips } from './menu';
+import { AccountSummaryModal } from './account';
 import { CustomerPicker } from './customerPicker';
+import { InstallmentsField, autoPlan, installmentsError, installmentsInput, installmentsText, useBillEvery } from './installments';
 import { Modal } from './modal';
 import { OfferBadge, OfferInfo, OfferPrice, searchOffers, useOffers } from './offers';
 
@@ -501,7 +503,7 @@ function OrderModal({ initialCustomer, edit, onClose }: { initialCustomer?: stri
 
 /** Junta os itens "a pedir" de uma marca num pedido feito no site; pode lançar o boleto (em parcelas). */
 export function PlaceOrderModal({ brand, items, onClose }: { brand: string; items: OrderItem[]; onClose: () => void }) {
-  const { api, key } = useBiz();
+  const { api, key, business } = useBiz();
   const qc = useQueryClient();
   const [picked, setPicked] = useState<Set<string>>(() => new Set(items.map((i) => i.id)));
   const cycles = [...new Set(items.map((i) => i.cycle).filter(Boolean))];
@@ -509,27 +511,19 @@ export function PlaceOrderModal({ brand, items, onClose }: { brand: string; item
   const [date, setDate] = useState(todayBR());
   const chosen = items.filter((i) => picked.has(i.id));
   const estimate = chosen.reduce((a, i) => a + i.qty * (i.unitCostCents ?? i.unitPriceCents ?? 0), 0);
-  const [parcelas, setParcelas] = useState(0);
+  // Boleto da marca (#42): parcelas a cada N dias (Natura: 27), conferidas antes de salvar.
+  const [withBill, setWithBill] = useState(false);
   const [billTotal, setBillTotal] = useState('');
-  const [firstDue, setFirstDue] = useState(addDays(todayBR(), 30));
+  const [every, setEvery] = useBillEvery(business.id, brand);
+  const [plan, setPlan] = useState(() => autoPlan([addDays(todayBR(), 30)]));
+  const billCents = parseBRL(billTotal) ?? estimate;
+  const billError = withBill ? (billCents > 0 ? installmentsError(plan, billCents) : 'Informe o valor do boleto.') : null;
   const [copied, setCopied] = useState(false);
   const list = chosen.map((i) => `${i.code ? `${i.code} - ` : ''}${i.description} x${i.qty}`).join('\n');
 
   const place = useMutation({
     mutationFn: () => {
-      const amount = parseBRL(billTotal) ?? estimate;
-      const bills =
-        parcelas > 0 && amount > 0
-          ? Array.from({ length: parcelas }, (_, k) => {
-              const base = Math.floor(amount / parcelas);
-              const due = new Date(`${firstDue}T12:00:00Z`);
-              due.setUTCMonth(due.getUTCMonth() + k);
-              return {
-                dueDate: due.toISOString().slice(0, 10),
-                amountCents: k === parcelas - 1 ? amount - base * (parcelas - 1) : base,
-              };
-            })
-          : undefined;
+      const bills = withBill && billCents > 0 ? installmentsInput(plan, billCents) : undefined;
       return api.placeBrandOrder({
         brand,
         cycle: cycle.trim() || null,
@@ -554,7 +548,7 @@ export function PlaceOrderModal({ brand, items, onClose }: { brand: string; item
           <Button variant="outline" onClick={onClose}>
             Cancelar
           </Button>
-          <Button onClick={() => place.mutate()} loading={place.isPending} disabled={!picked.size}>
+          <Button onClick={() => place.mutate()} loading={place.isPending} disabled={!picked.size || Boolean(billError)}>
             Fiz o pedido ({chosen.length})
           </Button>
         </>
@@ -606,25 +600,27 @@ export function PlaceOrderModal({ brand, items, onClose }: { brand: string; item
           </Field>
         </div>
         <div className="grid gap-3 rounded-xl bg-card-2 p-3">
-          <Field label="Boleto da marca" hint={parcelas ? undefined : 'Pode lançar depois em Boletos.'}>
-            <Select className="w-full" value={parcelas} onChange={(e) => setParcelas(Number(e.target.value))}>
-              <option value={0}>Não lançar agora</option>
-              {[1, 2, 3, 4, 5, 6].map((n) => (
-                <option key={n} value={n}>
-                  {n === 1 ? 'À vista (1 boleto)' : `${n} parcelas`}
-                </option>
-              ))}
+          <Field label="Boleto da marca" hint={withBill ? undefined : 'Pode lançar depois em Boletos.'}>
+            <Select className="w-full" value={withBill ? 'sim' : 'nao'} onChange={(e) => setWithBill(e.target.value === 'sim')}>
+              <option value="nao">Não lançar agora</option>
+              <option value="sim">Lançar o boleto agora</option>
             </Select>
           </Field>
-          {parcelas > 0 && (
-            <div className="grid grid-cols-2 gap-3">
+          {withBill && (
+            <>
               <Field label="Valor total" hint={`Estimado pelos custos: ${formatBRL(estimate)}`}>
                 <Input inputMode="decimal" value={billTotal} onChange={(e) => setBillTotal(e.target.value)} placeholder={centsToInput(estimate)} />
               </Field>
-              <Field label="1º vencimento">
-                <Input type="date" value={firstDue} onChange={(e) => setFirstDue(e.target.value)} />
-              </Field>
-            </div>
+              <InstallmentsField
+                totalCents={billCents}
+                plan={plan}
+                onChange={setPlan}
+                every={every}
+                onEveryChange={setEvery}
+                countLabel="Em quantos boletos"
+                firstLabel="1º vencimento"
+              />
+            </>
           )}
         </div>
         {place.isError && <p className="text-sm text-danger">{errorMessage(place.error)}</p>}
@@ -780,7 +776,7 @@ export function ReceiveModal({ order, onClose }: { order: BrandOrder; onClose: (
                   </span>
                   <span className="text-xs text-muted">
                     {i.code ?? 'sem código'} · {i.customerName ?? 'Loja'}
-                    {!arrived[i.id] && ' · não veio: volta para “a pedir”'}
+                    {!arrived[i.id] && ' · não veio: fica “em falta” (dá para pedir de novo)'}
                   </span>
                 </span>
               </label>
@@ -820,19 +816,18 @@ export function ReceiveModal({ order, onClose }: { order: BrandOrder; onClose: (
 
 /** Entrega o que chegou para uma cliente: vira venda (pago na hora ou fiado com data). */
 export function DeliverModal({ customerId, customerName, phone, items, onClose }: { customerId: string; customerName: string; phone: string | null; items: OrderItem[]; onClose: () => void }) {
-  const { api, key, business } = useBiz();
+  const { api, key } = useBiz();
   const qc = useQueryClient();
   const [picked, setPicked] = useState<Set<string>>(() => new Set(items.map((i) => i.id)));
   const [prices, setPrices] = useState<Record<string, string>>(() => Object.fromEntries(items.map((i) => [i.id, i.unitPriceCents !== null ? centsToInput(i.unitPriceCents) : ''])));
   const [method, setMethod] = useState<PaymentMethod>('pix');
-  const [due, setDue] = useState(addDays(todayBR(), 30));
-  const [done, setDone] = useState<{
-    totalCents: number;
-    receipt: string;
-  } | null>(null);
+  // Fiado: uma data ou parcelado, como na venda (#45).
+  const [plan, setPlan] = useState(() => autoPlan([addDays(todayBR(), 30)]));
+  const [done, setDone] = useState<{ delivered: { items: { qty: number; description: string; totalCents: number }[]; totalCents: number; payment: string } } | null>(null);
   const chosen = items.filter((i) => picked.has(i.id));
   const total = chosen.reduce((a, i) => a + i.qty * (parseBRL(prices[i.id] ?? '') ?? 0), 0);
   const missingPrice = chosen.some((i) => !parseBRL(prices[i.id] ?? ''));
+  const planError = method === 'fiado' ? installmentsError(plan, total) : null;
 
   const deliver = useMutation({
     mutationFn: async () => {
@@ -845,41 +840,36 @@ export function DeliverModal({ customerId, customerName, phone, items, onClose }
         customerId,
         itemIds: chosen.map((i) => i.id),
         paymentMethod: method,
-        dueDate: method === 'fiado' ? due : null,
+        dueDate: method === 'fiado' ? plan[0]!.dueDate : null,
+        installments: method === 'fiado' ? installmentsInput(plan, total) : null,
       });
     },
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: key });
-      const receipt = [
-        `*${business.name}*`,
-        `Entrega de ${formatDate(todayBR())}`,
-        ...chosen.map((i) => `${i.qty}x ${i.description} — ${formatBRL(i.qty * (parseBRL(prices[i.id] ?? '') ?? 0))}`),
-        `*Total: ${formatBRL(r.totalCents)}*`,
-        `Pagamento: ${PAYMENT_LABEL[method]}${method === 'fiado' ? ` — combinado para ${formatDate(due)}` : ''}`,
-        'Obrigada pela preferência! 🎁',
-      ].join('\n');
-      setDone({ totalCents: r.totalCents, receipt });
+      setDone({
+        delivered: {
+          items: chosen.map((i) => ({ qty: i.qty, description: i.description, totalCents: i.qty * (parseBRL(prices[i.id] ?? '') ?? 0) })),
+          totalCents: r.totalCents,
+          payment: `${PAYMENT_LABEL[method]}${method === 'fiado' ? ` — ${installmentsText(plan, r.totalCents)}` : ''}`,
+        },
+      });
     },
   });
 
   if (done) {
-    const wa = whatsappLink(phone, done.receipt);
+    // Depois da entrega: o resumo da conta (o que foi entregue, o que falta chegar e o total) para mandar à cliente (#44).
     return (
-      <Modal title="Entregue ✓" fit onClose={onClose} footer={<Button onClick={onClose}>Fechar</Button>}>
-        <p className="text-sm text-ink-2">
-          Venda de <b className="text-ink">{formatBRL(done.totalCents)}</b> para {customerName} registrada. O estoque já foi baixado.
-        </p>
-        <div className="mt-4 flex flex-wrap gap-2">
-          {wa && (
-            <a href={wa} target="_blank" rel="noreferrer" className="rounded-lg bg-positive px-4 py-2.5 text-sm font-semibold text-page">
-              Mandar recibo no WhatsApp
-            </a>
-          )}
-          <Button variant="outline" onClick={() => navigator.clipboard?.writeText(done.receipt)}>
-            Copiar recibo
-          </Button>
-        </div>
-      </Modal>
+      <AccountSummaryModal
+        title="Entregue ✓"
+        customer={{ id: customerId, name: customerName, phone }}
+        delivered={done.delivered}
+        intro={
+          <p className="text-sm text-ink-2">
+            Venda de <b className="text-ink">{formatBRL(done.delivered.totalCents)}</b> para {customerName} registrada. O estoque já foi baixado. Mande o resumo da conta para ela:
+          </p>
+        }
+        onClose={onClose}
+      />
     );
   }
 
@@ -892,7 +882,7 @@ export function DeliverModal({ customerId, customerName, phone, items, onClose }
           <Button variant="outline" onClick={onClose}>
             Cancelar
           </Button>
-          <Button onClick={() => deliver.mutate()} loading={deliver.isPending} disabled={!chosen.length || missingPrice}>
+          <Button onClick={() => deliver.mutate()} loading={deliver.isPending} disabled={!chosen.length || missingPrice || Boolean(planError)}>
             Entregar {formatBRL(total)}
           </Button>
         </>
@@ -944,21 +934,11 @@ export function DeliverModal({ customerId, customerName, phone, items, onClose }
             }))}
           />
         </div>
-        {method === 'fiado' && (
-          <Field label="Vai pagar quando?">
-            <Input type="date" value={due} min={todayBR()} onChange={(e) => setDue(e.target.value)} />
-          </Field>
-        )}
+        {method === 'fiado' && <InstallmentsField totalCents={total} plan={plan} onChange={setPlan} minDate={todayBR()} />}
         {deliver.isError && <p className="text-sm text-danger">{errorMessage(deliver.error)}</p>}
       </div>
     </Modal>
   );
-}
-
-/** Mensagem de "chegou sua encomenda" para o WhatsApp. */
-export function arrivedMessage(name: string, items: OrderItem[]) {
-  const list = items.map((i) => `• ${i.qty}x ${i.description}`).join('\n');
-  return `Oi, ${name.split(' ')[0]}! Chegaram seus produtos 🎁\n${list}\nQuando posso te entregar?`;
 }
 
 /** Itens agrupados por cliente (null = loja), na ordem de quem pediu primeiro. */

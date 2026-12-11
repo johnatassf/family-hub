@@ -74,7 +74,7 @@ describe('pedido do cliente → pedido à marca → chegou → entrega', () => {
     expect(res).toEqual({ arrived: 2, missing: 1, createdProducts: 2 });
     items = (await get(`${base()}/orders`)) as Item[];
     expect(byDesc('Kaiak').status).toBe('arrived');
-    expect(byDesc('Pó compacto Matte')).toMatchObject({ status: 'pending', brandOrderId: null });
+    expect(byDesc('Pó compacto Matte')).toMatchObject({ status: 'unavailable', brandOrderId: null }); // faltou: fica "em falta" e pode ser pedido de novo
     expect(byDesc('Kit Flor de pera').status).toBe('delivered'); // reposição da loja vai direto ao estoque
     const products = (await get(`${base()}/products`)) as { id: string; name: string; sku: string | null; stockQty: number | null; costCents: number | null }[];
     expect(products.find((p) => p.id === kaiak)!.stockQty).toBe(1);
@@ -96,6 +96,18 @@ describe('pedido do cliente → pedido à marca → chegou → entrega', () => {
     await post(lari, `${base()}/sales/${sale.id}/cancel`, {});
     items = (await get(`${base()}/orders`)) as Item[];
     expect(byDesc('Kaiak')).toMatchObject({ status: 'arrived', saleId: null });
+
+    // Entrega no fiado parcelado (#45): a soma tem de bater; as parcelas ficam na venda.
+    const parcels = (amounts: number[]) => amounts.map((amountCents, k) => ({ dueDate: `2027-0${k + 1}-20`, amountCents }));
+    const deliverBody = (amounts: number[]) => ({ customerId: gah, itemIds: [byDesc('Kaiak').id], paymentMethod: 'fiado', dueDate: '2027-01-20', installments: parcels(amounts) });
+    expect((await api(`${base()}/deliveries`, { method: 'POST', session: lari, body: deliverBody([5000, 5000]) })).status).toBe(400);
+    const split = await post(lari, `${base()}/deliveries`, deliverBody([5000, 4000, 3490]));
+    const saved = ((await get(`${base()}/sales`)) as { id: string; installments: { dueDate: string; amountCents: number }[] }[]).find((s) => s.id === split.id)!;
+    expect(saved.installments.map((i) => [i.dueDate, i.amountCents])).toEqual([
+      ['2027-01-20', 5000],
+      ['2027-02-20', 4000],
+      ['2027-03-20', 3490],
+    ]);
   });
 
   it('desfazer o pedido à marca devolve os itens e apaga os boletos em aberto', async () => {

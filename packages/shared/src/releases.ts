@@ -13,6 +13,20 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '1.9',
+    date: '2026-12-11',
+    title: 'Conta da cliente clara, resumo no WhatsApp e boletos a cada 27 dias',
+    items: [
+      'Loja · Ficha da cliente: o Resumo abre com quanto ela deve agora, quanto vai pagar na entrega das encomendas e o total da conta, mais o próximo pagamento (e o que já venceu).',
+      'Loja · Ficha da cliente: as encomendas aparecem separadas em “Chegou, pronto para entregar”, “Pedido à marca”, “A pedir” e “Em falta”, com itens e valores, e com os botões Entregar e Receber.',
+      'Loja · Clientes: selo “para entregar” na lista e os filtros “Para entregar” e “Com encomenda”.',
+      'Loja · Resumo da conta no WhatsApp: o que chegou, o que ainda está na marca, o que ficou em falta e o total da conta, numa mensagem só. Dá para mudar o texto antes de mandar. Fica na ficha, em Pedidos (Avisar no WhatsApp) e aparece logo depois de cada entrega.',
+      'Loja · Pedidos: o item que a marca não mandou fica “em falta” (antes voltava sem aviso para “a pedir”) e continua podendo ser pedido de novo.',
+      'Loja · Entregar no fiado: agora dá para parcelar, igual à venda (data e valor de cada parcela).',
+      'Loja · Boletos: escolha “a cada” quantos dias vencem as parcelas: 27 dias (já vem assim para a Natura), 28, 30, 1 mês ou outro. As datas e os valores aparecem antes de salvar, e dá para mudar qualquer um. Vale também para o boleto do “Fiz o pedido”.',
+    ],
+  },
+  {
     version: '1.8',
     date: '2026-12-08',
     title: 'Fiado com o valor de cada parcela do jeito que a cliente combinar',

@@ -29,14 +29,15 @@ import {
   useSort,
   whatsappLink,
 } from '@familia/ui';
-import { type Customer, ORDER_STATUS_LABEL, PAYMENT_LABEL, type PaymentMethod, type Sale, formatBRL, pendingParts } from '../../shared';
+import { type Customer, ORDER_STATUS_LABEL, type OrderStatus, PAYMENT_LABEL, type PaymentMethod, type Sale, customerAccount, formatBRL, pendingParts } from '../../shared';
+import { AccountPanel, AccountSummaryModal } from '../account';
 import { todayBR } from '../api';
 import { useBiz } from '../context';
 import { DueTag } from '../due';
 import { Forecast, InstallmentList } from '../installments';
 import { Chips, RowMenu, Tabs } from '../menu';
 import { Modal } from '../modal';
-import { EditOrderModal, NewOrderModal } from '../orders';
+import { DeliverModal, EditOrderModal, NewOrderModal } from '../orders';
 import { BrandDot, NO_BRAND, useBrands } from '../brands';
 import { type PeriodChoice, PeriodPicker, useCycles } from '../period';
 import { ReplenishList, dueText } from '../replenish';
@@ -233,7 +234,9 @@ function BrandShare({ sales }: { sales: Sale[] }) {
 // ---------- Ficha do cliente ----------
 
 type FichaTab = 'resumo' | 'whatsapp' | 'compras' | 'pedidos' | 'fiado' | 'reposicao' | 'favoritos';
-const TABS: FichaTab[] = ['resumo', 'whatsapp', 'compras', 'pedidos', 'fiado', 'reposicao', 'favoritos'];
+const TABS: FichaTab[] = ['resumo', 'pedidos', 'fiado', 'compras', 'whatsapp', 'reposicao', 'favoritos'];
+/** Ordem das encomendas na aba Pedidos: primeiro o que dá para entregar. */
+const ORDER_RANK: Record<OrderStatus, number> = { arrived: 0, ordered: 1, pending: 2, unavailable: 3, delivered: 4, canceled: 5 };
 
 /** Lista compacta da ficha (pedidos, fiado, favoritos): linhas separadas por traço num só cartão. */
 const listClass = 'divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card';
@@ -309,6 +312,8 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
   // Editar o pedido em andamento (ou acrescentar item nele).
   const [editingOrder, setEditingOrder] = useState<{ focusId?: string; add?: boolean } | null>(null);
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
+  const [delivering, setDelivering] = useState(false);
+  const [summary, setSummary] = useState(false);
   const orders = useQuery({
     queryKey: [...key, 'orders', 'customer', customer.id],
     queryFn: () => api.orders({ customerId: customer.id }),
@@ -358,10 +363,9 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
 
   const today = todayBR();
   const wa = whatsappLink(customer.phone, `Oi, ${customer.name.split(' ')[0]}! `);
-  const charge =
-    customer.balanceCents > 0
-      ? whatsappLink(customer.phone, `Oi, ${customer.name.split(' ')[0]}! Passando para lembrar do valor em aberto de ${formatBRL(customer.balanceCents)}. Qualquer coisa me chama! 💕`)
-      : null;
+  // A conta da cliente (#43): encomendas por situação + fiado das compras entregues.
+  const account = useMemo(() => customerAccount(orders.data ?? [], sales.data ?? [], today), [orders.data, sales.data, today]);
+  const sortedOrders = useMemo(() => [...(orders.data ?? [])].sort((a, b) => ORDER_RANK[a.status] - ORDER_RANK[b.status]), [orders.data]);
 
   return (
     <Modal
@@ -378,6 +382,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
               {customer.phone ?? 'sem WhatsApp'}
               {customer.birthday && ` · aniversário ${showBirthday(customer.birthday)}`}
               {customer.balanceCents > 0 && <span className="font-semibold text-danger"> · deve {formatBRL(customer.balanceCents)}</span>}
+              {account.arrived.items.length > 0 && <span className="font-semibold text-accent"> · {account.arrived.items.length} para entregar</span>}
             </span>
           </span>
         </span>
@@ -423,6 +428,10 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
         />
       )}
       {editingSale && <EditSaleModal sale={editingSale} onClose={() => setEditingSale(null)} />}
+      {delivering && (
+        <DeliverModal customerId={customer.id} customerName={customer.name} phone={customer.phone} items={account.arrived.items} onClose={() => setDelivering(false)} />
+      )}
+      {summary && <AccountSummaryModal customer={customer} onClose={() => setSummary(false)} />}
       {merging && <MergeCustomerModal customer={customer} all={all} onDone={(into) => (setMerging(false), into && navigate(`/loja/clientes/${into}`, { replace: true }))} />}
 
       {/* As abas ficam presas no alto da janela enquanto o conteúdo rola. */}
@@ -433,10 +442,10 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
           onChange={setTab}
           options={[
             { value: 'resumo', label: 'Resumo' },
-            { value: 'whatsapp', label: 'WhatsApp' },
-            { value: 'compras', label: 'Histórico', count: valid.length },
-            { value: 'fiado', label: 'Deve', count: open.length },
             { value: 'pedidos', label: 'Pedidos', count: activeOrders.length },
+            { value: 'fiado', label: 'Deve', count: open.length },
+            { value: 'compras', label: 'Histórico', count: valid.length },
+            { value: 'whatsapp', label: 'WhatsApp' },
             { value: 'reposicao', label: 'Reposição', count: soon.length },
             { value: 'favoritos', label: 'Favoritos' },
           ]}
@@ -445,27 +454,23 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
 
       <div role="tabpanel" className="py-3">
         {sales.isError && <Notice tone="error">{errorMessage(sales.error)}</Notice>}
-        {sales.isLoading ? (
+        {sales.isLoading || orders.isLoading ? (
           <Loading />
         ) : tab === 'resumo' ? (
           <div>
+            <AccountPanel account={account} canWrite={canWrite} onDeliver={() => setDelivering(true)} onReceive={() => setTab('fiado')} onSummary={() => setSummary(true)} />
+            <h3 className="mt-5 mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Compras</h3>
             <Row k="Comprou este mês" v={formatBRL(monthTotal)} />
             {cycleTotals.map(({ c, cents }) => (
               <Row key={c.id} k={`${c.brand} · ${c.name}`} v={formatBRL(cents)} />
             ))}
             <Row k="Já comprou no total" v={formatBRL(customer.totalSpentCents)} />
-            <Row k="Deve" v={customer.balanceCents > 0 ? formatBRL(customer.balanceCents) : 'nada'} tone={customer.balanceCents > 0 ? 'danger' : 'positive'} />
             <Row k="Última compra" v={customer.lastPurchase ? `${formatDate(customer.lastPurchase)} (${ago(customer.lastPurchase)})` : '—'} />
             <Row k="Compras" v={valid.length ? `${valid.length} · ticket médio ${formatBRL(Math.round(valid.reduce((a, s) => a + s.totalCents, 0) / valid.length))}` : '—'} />
             {favorites[0] && <Row k="Mais compra" v={favorites[0].name} />}
             {soon[0] && <Row k="Reposição" v={`${soon[0].productName} · ${dueText(soon[0].daysLeft)}`} tone="danger" />}
             <BrandShare sales={valid} />
             {customer.notes && <p className="mt-3 rounded-xl bg-card-2 p-3 text-sm text-ink-2">{customer.notes}</p>}
-            {charge && (
-              <a href={charge} target="_blank" rel="noreferrer" className="mt-4 inline-block text-sm font-semibold text-accent hover:underline">
-                Lembrar do fiado no WhatsApp →
-              </a>
-            )}
           </div>
         ) : tab === 'whatsapp' ? (
           <CustomerChat customer={customer} />
@@ -486,8 +491,31 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
                   </Button>
                 </div>
               )}
+              {/* Totais por situação, na ordem em que aparecem: o que chegou primeiro. */}
+              <p className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                {(
+                  [
+                    ['Chegou', account.arrived],
+                    ['Na marca', account.ordered],
+                    ['A pedir', account.toOrder],
+                    ['Em falta', account.missing],
+                  ] as const
+                )
+                  .filter(([, g]) => g.items.length)
+                  .map(([label, g]) => (
+                    <span key={label}>
+                      {label} <b className="text-ink">{g.items.length}</b>
+                      {g.cents > 0 && <> · {formatBRL(g.cents)}</>}
+                    </span>
+                  ))}
+                {account.onDeliveryCents > 0 && (
+                  <span>
+                    Cobrar na entrega <b className="text-ink">{formatBRL(account.onDeliveryCents)}</b>
+                  </span>
+                )}
+              </p>
               <ul className={listClass}>
-                {orders.data.map((i) => {
+                {sortedOrders.map((i) => {
                   const done = i.status === 'delivered' || i.status === 'canceled';
                   const body = (
                     <>
@@ -623,7 +651,7 @@ function Ficha({ customer, all, onClose }: { customer: Customer; all: Customer[]
 
 // ---------- Lista ----------
 
-type Filter = 'todos' | 'compram' | 'devem' | 'aniversario' | 'sumidos';
+type Filter = 'todos' | 'compram' | 'devem' | 'entregar' | 'encomendas' | 'aniversario' | 'sumidos';
 
 function tagsOf(c: Customer, month: string, goneDays: number) {
   const tags: {
@@ -631,6 +659,9 @@ function tagsOf(c: Customer, month: string, goneDays: number) {
     tone: 'danger' | 'warn' | 'accent' | 'neutral';
   }[] = [];
   if (c.balanceCents > 0) tags.push({ label: `Deve ${formatBRL(c.balanceCents)}`, tone: 'warn' });
+  // Encomendas (#43): o que chegou e espera a entrega aparece primeiro.
+  if (c.arrivedOrders) tags.push({ label: `${c.arrivedOrders} para entregar`, tone: 'accent' });
+  else if (c.openOrders) tags.push({ label: `${c.openOrders} encomenda(s)`, tone: 'neutral' });
   if (c.birthday?.startsWith(month.slice(5)))
     tags.push({
       label: `Aniversário ${showBirthday(c.birthday)}`,
@@ -682,6 +713,8 @@ export function Customers() {
   const filtered = all.filter((c) => {
     if (!matchesSearch(search, c.name, c.phone, c.notes)) return false;
     if (filter === 'devem') return c.balanceCents > 0;
+    if (filter === 'entregar') return (c.arrivedOrders ?? 0) > 0;
+    if (filter === 'encomendas') return (c.openOrders ?? 0) > 0;
     if (filter === 'aniversario') return c.birthday?.startsWith(month.slice(5)) ?? false;
     if (filter === 'sumidos') return (daysSince(c.lastPurchase) ?? 0) > goneDays;
     if (scoped && !(periodOf.get(c.id)?.periodItems ?? 0)) return false;
@@ -763,6 +796,8 @@ export function Customers() {
               { value: 'todos', label: 'Todos', count: customers.data ? all.length : undefined },
               { value: 'compram', label: 'Mais compram' },
               { value: 'devem', label: 'Devem', count: customers.data ? owing.length : undefined },
+              { value: 'entregar', label: 'Para entregar', count: customers.data ? count((c) => (c.arrivedOrders ?? 0) > 0) : undefined },
+              { value: 'encomendas', label: 'Com encomenda', count: customers.data ? count((c) => (c.openOrders ?? 0) > 0) : undefined },
               { value: 'aniversario', label: 'Aniversário no mês', count: customers.data ? count((c) => c.birthday?.startsWith(month.slice(5)) ?? false) : undefined },
               { value: 'sumidos', label: 'Sumidos', count: customers.data ? count((c) => (daysSince(c.lastPurchase) ?? 0) > goneDays) : undefined },
             ]}
